@@ -14,12 +14,22 @@ public final class TestAgent {
 
   private TestAgent() {}
 
-  /** Called by the JVM when the testing jar is supplied with {@code -javaagent}. */
+  /**
+   * Called by the JVM when the testing jar is supplied with {@code -javaagent}.
+   *
+   * @param arguments the agent arguments (unused)
+   * @param inst the instrumentation instance supplied by the JVM
+   */
   public static void premain(String arguments, Instrumentation inst) {
     instrumentation = inst;
   }
 
-  /** Returns the instrumentation supplied at JVM startup. */
+  /**
+   * Returns the instrumentation supplied at JVM startup.
+   *
+   * @return the instrumentation instance supplied by the JVM
+   * @throws IllegalStateException if the testing jar was not supplied with {@code -javaagent}
+   */
   public static Instrumentation getInstrumentation() {
     if (instrumentation == null) {
       throw new IllegalStateException("The testing jar must be supplied with -javaagent");

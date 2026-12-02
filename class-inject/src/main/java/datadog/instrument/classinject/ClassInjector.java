@@ -199,7 +199,8 @@ public final class ClassInjector {
     try {
       inst.addTransformer(injectGlue, true);
       inst.retransformClasses(ClassLoader.class);
-      return (BiFunction) getSystemClassLoader().loadClass(DefineClassGlue.ID).newInstance();
+      Class<?> glueClass = getSystemClassLoader().loadClass(DefineClassGlue.ID);
+      return (BiFunction) glueClass.getConstructor().newInstance();
     } finally {
       // remove temporary ClassLoader.loadClass patch
       inst.removeTransformer(injectGlue);
@@ -219,7 +220,8 @@ public final class ClassInjector {
     try {
       inst.addTransformer(injectGlue, true);
       inst.retransformClasses(Class.class);
-      return (BiFunction) Class.forName(DefineClassGlue.ID).newInstance();
+      Class<?> glueClass = Class.forName(DefineClassGlue.ID);
+      return (BiFunction) glueClass.getConstructor().newInstance();
     } finally {
       // remove temporary Class.forName patch
       inst.removeTransformer(injectGlue);

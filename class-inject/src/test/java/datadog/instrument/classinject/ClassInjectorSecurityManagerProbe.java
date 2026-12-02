@@ -8,7 +8,6 @@ import java.lang.instrument.Instrumentation;
 import java.lang.reflect.ReflectPermission;
 import java.security.CodeSource;
 import java.security.Permission;
-import java.security.Policy;
 import java.security.ProtectionDomain;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -18,8 +17,8 @@ public class ClassInjectorSecurityManagerProbe {
     AtomicInteger retransforms = new AtomicInteger();
     ClassFileTransformer observer = observeRetransforms(retransforms);
     inst.addTransformer(observer, true);
-    Policy.setPolicy(
-        new Policy() {
+    java.security.Policy.setPolicy(
+        new java.security.Policy() {
           @Override
           public boolean implies(ProtectionDomain domain, Permission permission) {
             CodeSource source = domain.getCodeSource();
