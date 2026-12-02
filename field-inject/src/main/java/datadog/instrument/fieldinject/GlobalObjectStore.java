@@ -17,6 +17,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicIntegerArray;
 import java.util.concurrent.atomic.AtomicReferenceArray;
 import java.util.function.Function;
+import javax.annotation.CheckForNull;
 import javax.annotation.Nullable;
 
 /**
@@ -349,7 +350,7 @@ final class GlobalObjectStore {
 
     @Override
     @SuppressFBWarnings("Eq") // symmetric because it mirrors LookupKey.equals
-    public boolean equals(Object o) {
+    public boolean equals(@CheckForNull Object o) {
       if (o instanceof LookupKey) {
         LookupKey lookupKey = (LookupKey) o;
         return storeId == lookupKey.storeId && get() == lookupKey.key;
@@ -402,7 +403,7 @@ final class GlobalObjectStore {
 
     @Override
     @SuppressFBWarnings("Eq") // symmetric because it mirrors StoreKey.equals
-    public boolean equals(Object o) {
+    public boolean equals(@CheckForNull Object o) {
       if (o instanceof StoreKey) {
         StoreKey storeKey = (StoreKey) o;
         return storeId == storeKey.storeId && key == storeKey.get();
