@@ -12,7 +12,6 @@ import datadog.instrument.classinject.ClassInjector;
 import datadog.instrument.glue.ObjectStoreGlue;
 import datadog.instrument.testing.TestAgent;
 import java.io.IOException;
-import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -20,14 +19,12 @@ import java.lang.invoke.MethodType;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.security.ProtectionDomain;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import javax.annotation.Nullable;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -75,7 +72,7 @@ final class DispatchBenchmarkSupport {
       ClassInjector.injectBootClass(
           dispatchClass.replace('/', '.'), dispatcher(variant, dispatchClass));
     }
-    inst.addTransformer(new SelectDispatch(dispatchClass), true);
+    inst.addTransformer(new FieldInjector.DispatchTransformer(dispatchClass), true);
     inst.retransformClasses(ObjectStore.class);
     installed = variant;
     return dispatchClass;
@@ -317,52 +314,5 @@ final class DispatchBenchmarkSupport {
     }
     writer.visitEnd();
     return writer.toByteArray();
-  }
-
-  private static final class SelectDispatch implements ClassFileTransformer {
-    private final String dispatchClass;
-
-    SelectDispatch(String dispatchClass) {
-      this.dispatchClass = dispatchClass;
-    }
-
-    @Override
-    @Nullable
-    public byte[] transform(
-        @Nullable ClassLoader loader,
-        @Nullable String className,
-        @Nullable Class<?> redefined,
-        @Nullable ProtectionDomain domain,
-        byte[] bytecode) {
-      if (redefined == null || !"datadog/instrument/fieldinject/ObjectStore".equals(className)) {
-        return null;
-      }
-      ClassReader reader = new ClassReader(bytecode);
-      ClassWriter writer = new ClassWriter(reader, 0);
-      reader.accept(
-          new ClassVisitor(ASM9, writer) {
-            @Override
-            public MethodVisitor visitMethod(
-                int access, String name, String descriptor, String signature, String[] exceptions) {
-              MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
-              // Only instance operations use dispatch; static cleanup stays on the global store.
-              if ((access & ACC_STATIC) != 0) {
-                return mv;
-              }
-              return new MethodVisitor(ASM9, mv) {
-                @Override
-                public void visitMethodInsn(
-                    int opcode, String owner, String name, String descriptor, boolean isInterface) {
-                  if (opcode == INVOKESTATIC && LOCAL_GLOBAL_STORE.equals(owner)) {
-                    owner = dispatchClass;
-                  }
-                  super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
-                }
-              };
-            }
-          },
-          0);
-      return writer.toByteArray();
-    }
   }
 }

@@ -1,0 +1,141 @@
+/*
+ * Unless explicitly stated otherwise all files in this repository are licensed under the Apache-2.0 License.
+ * This product includes software developed at Datadog (https://www.datadoghq.com/).
+ * Copyright 2026-Present Datadog, Inc.
+ */
+
+package datadog.instrument.fieldinject;
+
+import static datadog.instrument.glue.ObjectStoreGlue.*;
+import static java.nio.charset.StandardCharsets.ISO_8859_1;
+import static org.objectweb.asm.Opcodes.ACC_STATIC;
+import static org.objectweb.asm.Opcodes.ASM9;
+import static org.objectweb.asm.Opcodes.INVOKESTATIC;
+
+import datadog.instrument.classinject.ClassInjector;
+import java.lang.instrument.ClassFileTransformer;
+import java.lang.instrument.Instrumentation;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodHandles.Lookup;
+import java.security.ProtectionDomain;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import javax.annotation.Nullable;
+import org.objectweb.asm.ClassReader;
+import org.objectweb.asm.ClassVisitor;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.MethodVisitor;
+
+/** Enables field injection for {@link ObjectStore}. */
+public final class FieldInjector {
+
+  private static final Object enableLock = new Object();
+  private static boolean enabled;
+
+  private FieldInjector() {}
+
+  /**
+   * Enables field injection via {@link Instrumentation}.
+   *
+   * @param inst the instrumentation instance
+   */
+  public static void enableFieldInjection(Instrumentation inst) {
+    synchronized (enableLock) {
+      if (enabled) {
+        return;
+      }
+
+      String dispatchClass;
+      try {
+        ClassInjector.enableClassInjection(inst);
+        ClassInjector.injectBootClasses(objectStoreBytecode());
+        Class.forName(DISPATCH_ID, false, null)
+            .getMethod("initialize", Lookup.class)
+            .invoke(null, MethodHandles.lookup().in(GlobalObjectStore.class));
+        dispatchClass = DISPATCH_ID.replace('.', '/');
+      } catch (Throwable ignore) {
+        dispatchClass = "datadog/instrument/fieldinject/ObjectStoreDispatch";
+      }
+
+      // redirect object-store requests to the available dispatcher
+      DispatchTransformer transformer = new DispatchTransformer(dispatchClass);
+      try {
+        inst.addTransformer(transformer, true);
+        inst.retransformClasses(ObjectStore.class);
+        enabled = true;
+      } catch (Throwable ignore) {
+        inst.removeTransformer(transformer);
+      }
+    }
+  }
+
+  private static Map<String, byte[]> objectStoreBytecode() {
+    Map<String, byte[]> bytecode = new LinkedHashMap<>();
+    addGlue(bytecode, KEY_ID, KEY);
+    addGlue(bytecode, DISPATCH_ID, DISPATCH);
+    return bytecode;
+  }
+
+  private static void addGlue(Map<String, byte[]> bytecode, String name, String glue) {
+    bytecode.put(name, glue.getBytes(ISO_8859_1));
+  }
+
+  static final class DispatchTransformer implements ClassFileTransformer {
+    private static final String OBJECT_STORE = "datadog/instrument/fieldinject/ObjectStore";
+
+    private final String dispatchClass;
+
+    DispatchTransformer(String dispatchClass) {
+      this.dispatchClass = dispatchClass;
+    }
+
+    @Override
+    @Nullable
+    public byte[] transform(
+        @Nullable ClassLoader loader,
+        @Nullable String className,
+        @Nullable Class<?> classBeingRedefined,
+        @Nullable ProtectionDomain protectionDomain,
+        byte[] bytecode) {
+      if (classBeingRedefined == null || !OBJECT_STORE.equals(className)) {
+        return null;
+      }
+      ClassReader cr = new ClassReader(bytecode);
+      ClassWriter cw = new ClassWriter(cr, 0);
+      cr.accept(new DispatchPatch(cw, dispatchClass), 0);
+      return cw.toByteArray();
+    }
+  }
+
+  static final class DispatchPatch extends ClassVisitor {
+    private static final String GLOBAL_OBJECT_STORE =
+        "datadog/instrument/fieldinject/GlobalObjectStore";
+
+    private final String dispatchClass;
+
+    DispatchPatch(ClassVisitor cv, String dispatchClass) {
+      super(ASM9, cv);
+      this.dispatchClass = dispatchClass;
+    }
+
+    @Override
+    public MethodVisitor visitMethod(
+        int access, String name, String descriptor, String signature, String[] exceptions) {
+      MethodVisitor mv = super.visitMethod(access, name, descriptor, signature, exceptions);
+      // Static cleanup stays with the global store; only instance accessors use dispatch.
+      if ((access & ACC_STATIC) != 0) {
+        return mv;
+      }
+      return new MethodVisitor(ASM9, mv) {
+        @Override
+        public void visitMethodInsn(
+            int opcode, String owner, String name, String descriptor, boolean isInterface) {
+          if (opcode == INVOKESTATIC && GLOBAL_OBJECT_STORE.equals(owner)) {
+            owner = dispatchClass;
+          }
+          super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
+        }
+      };
+    }
+  }
+}
