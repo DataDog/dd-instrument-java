@@ -3,7 +3,9 @@ package datadog.instrument.fieldinject;
 import static datadog.instrument.fieldinject.ObjectStoreIds.objectStoreId;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import java.lang.ref.WeakReference;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -22,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
-import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.tabletest.junit.TableTest;
 
@@ -31,24 +33,30 @@ import org.tabletest.junit.TableTest;
  * fast-path/fallback dispatch and double-checked locking behave correctly - not just that the
  * bytecode passes structural verification (see {@code ObjectStoreGlueGeneratorTest}).
  *
- * <p>The generated classes are loaded from the build-time glue on the test classpath, so they share
- * the same class loader (and runtime package) as the package-private {@link GlobalObjectStore}.
+ * <p>This suite uses local dispatch. {@link BootstrapDispatchTest} repeats it with the bootstrap
+ * glue linked to the same {@link GlobalObjectStore}.
  */
-class ObjectStoreDispatchFunctionalTest {
+class LocalDispatchTest {
 
-  private static Class<?> keyWithValueClass;
-  private static Method getMethod;
-  private static Method putMethod;
-  private static Method getOrPutMethod;
-  private static Method getOrComputeMethod;
-  private static Method removeMethod;
-  private static Method weakGetMethod;
-  private static Method weakPutMethod;
+  private Class<?> keyWithValueClass;
+  private Method getMethod;
+  private Method putMethod;
+  private Method getOrPutMethod;
+  private Method getOrComputeMethod;
+  private Method removeMethod;
+  private Method weakGetMethod;
+  private Method weakPutMethod;
+  private Method removeStaleEntriesMethod;
 
-  @BeforeAll
-  static void loadGeneratedClasses() throws Exception {
-    keyWithValueClass = Class.forName("datadog.instrument.fieldinject.KeyWithValue");
-    Class<?> dispatchClass = Class.forName("datadog.instrument.fieldinject.ObjectStoreDispatch");
+  @BeforeEach
+  void loadGeneratedClasses() throws Exception {
+    loadGeneratedClasses(
+        Class.forName("datadog.instrument.fieldinject.KeyWithValue"),
+        Class.forName("datadog.instrument.fieldinject.ObjectStoreDispatch"));
+  }
+
+  final void loadGeneratedClasses(Class<?> keyClass, Class<?> dispatchClass) throws Exception {
+    keyWithValueClass = keyClass;
 
     getMethod = dispatchClass.getMethod("get", Object.class, int.class);
     putMethod = dispatchClass.getMethod("put", Object.class, int.class, Object.class);
@@ -58,6 +66,7 @@ class ObjectStoreDispatchFunctionalTest {
     removeMethod = dispatchClass.getMethod("remove", Object.class, int.class);
     weakGetMethod = dispatchClass.getMethod("weakGet", Object.class, int.class);
     weakPutMethod = dispatchClass.getMethod("weakPut", Object.class, int.class, Object.class);
+    removeStaleEntriesMethod = dispatchClass.getMethod("removeStaleEntries");
   }
 
   @Test
@@ -83,7 +92,7 @@ class ObjectStoreDispatchFunctionalTest {
   }
 
   @Test
-  void fallbackPathDelegatesAllOperationsToGlobalObjectStoreForNonInjectedKey() throws Exception {
+  void uninjectedKeysUseGlobalStore() throws Exception {
     int storeId = objectStoreId("test.Dispatch.Fallback.Key", "test.Dispatch.Fallback.Value");
     Object key = new Object();
 
@@ -91,6 +100,9 @@ class ObjectStoreDispatchFunctionalTest {
 
     assertThat(GlobalObjectStore.get(key, storeId)).isEqualTo("value");
     assertThat(getMethod.invoke(null, key, storeId)).isEqualTo("value");
+    GlobalObjectStore.put(key, storeId, "updated globally");
+    assertThat(getMethod.invoke(null, key, storeId)).isEqualTo("updated globally");
+    putMethod.invoke(null, key, storeId, "value");
     assertThat(getOrPutMethod.invoke(null, key, storeId, "ignored")).isEqualTo("value");
     assertThat(removeMethod.invoke(null, key, storeId)).isEqualTo("value");
     assertThat(GlobalObjectStore.get(key, storeId)).isNull();
@@ -189,7 +201,7 @@ class ObjectStoreDispatchFunctionalTest {
   }
 
   @Test
-  void injectedAccessorFallsBackViaWeakGetPutForStoresItDoesNotHave() throws Exception {
+  void missingInjectedStoreUsesWeakFallback() throws Exception {
     int injectedId = objectStoreId("test.Dispatch.Weak.Key", "test.Dispatch.Weak.Injected");
     int fallbackId = objectStoreId("test.Dispatch.Weak.Key", "test.Dispatch.Weak.Fallback");
     Map<Integer, Object> backing = Collections.synchronizedMap(new HashMap<>());
@@ -370,10 +382,48 @@ class ObjectStoreDispatchFunctionalTest {
     assertThat(backing.get(storeId)).isEqualTo("computed");
   }
 
+  @Test
+  void removeStaleEntriesReportsSizeAndReleasesValuesForCollectedKeys() throws Exception {
+    int storeId = objectStoreId("test.Dispatch.Cleanup.Key", "test.Dispatch.Cleanup.Value");
+    Object liveKey = new Object();
+    putMethod.invoke(null, liveKey, storeId, "alive");
+    WeakReference<Object> staleValue = putWithEphemeralKey(storeId);
+    assertThat(staleValue.get()).isNotNull();
+
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    int remaining;
+    WeakReference<Object> gcProbe;
+    do {
+      remaining = (Integer) removeStaleEntriesMethod.invoke(null);
+      // An independent probe distinguishes unavailable GC from a value retained by broken cleanup.
+      gcProbe = new WeakReference<>(new Object());
+      System.gc();
+      if (staleValue.get() == null) {
+        break;
+      }
+      Thread.sleep(10);
+    } while (System.nanoTime() < deadline);
+
+    assertThat(remaining).as("the live entry must be included in the size").isPositive();
+    assertThat(getMethod.invoke(null, liveKey, storeId)).isEqualTo("alive");
+    removeMethod.invoke(null, liveKey, storeId);
+    assumeTrue(
+        staleValue.get() == null || gcProbe.get() == null,
+        "GC did not collect the independent probe within the timeout");
+    assertThat(staleValue.get()).as("cleanup must release the stale entry's value").isNull();
+  }
+
+  private WeakReference<Object> putWithEphemeralKey(int storeId) throws Exception {
+    Object key = new Object();
+    Object value = new Object();
+    putMethod.invoke(null, key, storeId, value);
+    return new WeakReference<>(value);
+  }
+
   /**
    * Creates a {@code KeyWithValue} proxy backed by a plain map, simulating a field-injected key.
    */
-  private static Object fastPathKey(Map<Integer, Object> backing) {
+  private Object fastPathKey(Map<Integer, Object> backing) {
     InvocationHandler handler =
         (proxy, method, args) -> {
           if (args.length == 1) {
@@ -392,7 +442,7 @@ class ObjectStoreDispatchFunctionalTest {
    * to {@code GlobalObjectStore}). Fails fast if the accessor is re-entered by a recursive
    * fallback.
    */
-  private static Object injectedKey(Map<Integer, Object> backing, Set<Integer> injectedIds) {
+  private Object injectedKey(Map<Integer, Object> backing, Set<Integer> injectedIds) {
     AtomicInteger depth = new AtomicInteger();
     InvocationHandler handler =
         (proxy, method, args) -> {

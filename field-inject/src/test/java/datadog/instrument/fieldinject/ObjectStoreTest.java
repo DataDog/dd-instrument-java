@@ -358,7 +358,7 @@ class ObjectStoreTest {
   }
 
   @Test
-  void removeStaleEntriesIsIdempotent() {
+  void repeatedCleanupPreservesLiveEntries() {
     Object key = new Object();
     store.put(key, "stable");
 
