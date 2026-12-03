@@ -12,6 +12,7 @@ import java.util.AbstractSet;
 import java.util.Collection;
 import java.util.Iterator;
 import java.util.NoSuchElementException;
+import javax.annotation.Nullable;
 
 /**
  * Immutable set of internal names using linear probing. A parallel array of cached hashes lets
@@ -90,7 +91,7 @@ final class InternalNames extends AbstractSet<String> {
   // ----------------------------------------------------------------------------------------------
 
   @Override
-  public boolean contains(Object o) {
+  public boolean contains(@Nullable Object o) {
     return o instanceof CharSequence && containsType((CharSequence) o);
   }
 

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.annotation.CheckForNull;
 
 /**
  * Reference key used to weakly associate a class-loader with a computed value.
@@ -69,7 +70,7 @@ final class ClassLoaderKey extends WeakReference<ClassLoader> {
 
   @Override
   @SuppressFBWarnings("Eq") // symmetric because it mirrors LookupKey.equals
-  public boolean equals(Object o) {
+  public boolean equals(@CheckForNull Object o) {
     if (o instanceof LookupKey) {
       return get() == ((LookupKey) o).cl;
     } else if (o instanceof ClassLoaderKey) {
@@ -96,7 +97,7 @@ final class ClassLoaderKey extends WeakReference<ClassLoader> {
 
     @Override
     @SuppressFBWarnings("Eq") // symmetric because it mirrors ClassLoaderKey.equals
-    public boolean equals(Object o) {
+    public boolean equals(@CheckForNull Object o) {
       if (o instanceof ClassLoaderKey) {
         return cl == ((ClassLoaderKey) o).get();
       } else if (o instanceof LookupKey) {

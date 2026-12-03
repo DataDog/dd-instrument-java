@@ -6,6 +6,8 @@
 
 package datadog.instrument.classmatch;
 
+import javax.annotation.CheckForNull;
+
 /**
  * Provides {@link String}-like access to type-strings inside method and field descriptors without
  * allocating a completely separate {@link String}. Hashes are precomputed because type-strings are
@@ -70,7 +72,7 @@ final class TypeString implements CharSequence {
   }
 
   @Override
-  public boolean equals(Object o) {
+  public boolean equals(@CheckForNull Object o) {
     if (o instanceof CharSequence) {
       CharSequence cs = (CharSequence) o;
       if (len != cs.length()) {

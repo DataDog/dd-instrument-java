@@ -8,6 +8,7 @@ package datadog.instrument.utils;
 
 import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.annotation.CheckForNull;
 
 /**
  * Shares class information from multiple classloaders in a single cache.
@@ -266,7 +267,7 @@ public final class ClassInfoCache<T> {
     }
 
     @Override
-    public boolean equals(Object o) {
+    public boolean equals(@CheckForNull Object o) {
       if (o instanceof SharedInfo) {
         // shared class information is indexed by class-name
         return className.equals(((SharedInfo) o).className);
