@@ -13,6 +13,15 @@ dependencies {
   testImplementation(libs.asm.util)
 
   jmh("com.blogspot.mydailyjava:weak-lock-free:0.18")
+  jmh(project(":testing"))
+  jmh(project(":class-inject"))
+  jmh(libs.asm.commons)
+}
+
+val benchmarkAgent = configurations["testAgent"]
+tasks.jmh {
+  dependsOn(benchmarkAgent)
+  jvmArgsPrepend.add(benchmarkAgent.elements.map { "-javaagent:${it.single().asFile.absolutePath}" })
 }
 
 // field-inject generates dispatch + access glue for injection into the bootstrap classpath
