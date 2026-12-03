@@ -11,9 +11,7 @@ import static datadog.instrument.glue.GlueGenerator.packBytecode;
 import static org.objectweb.asm.ClassWriter.COMPUTE_FRAMES;
 import static org.objectweb.asm.Opcodes.*;
 
-import datadog.instrument.utils.JVM;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -22,47 +20,39 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
-import org.objectweb.asm.AnnotationVisitor;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.FieldVisitor;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Type;
-import org.objectweb.asm.TypePath;
 import org.objectweb.asm.commons.ClassRemapper;
 import org.objectweb.asm.commons.Remapper;
 import org.objectweb.asm.commons.SimpleRemapper;
 
-/**
- * Generates {@code KeyWithValue}/{@code ObjectStoreDispatch} bytecode, plus java.lang-relocated
- * copies of them and {@code GlobalObjectStore} packed as glue for the bootstrap classpath.
- */
+/** Generates local and bootstrap object-store dispatch. */
 final class ObjectStoreGlueGenerator {
-
   // generated dispatch glue
-  private static final String KEYWITHVALUE_CLASS = "datadog/instrument/fieldinject/KeyWithValue";
-  private static final String OBJECTSTOREDISPATCH_CLASS =
-      "datadog/instrument/fieldinject/ObjectStoreDispatch";
+  private static final String KEY_CLASS = "datadog/instrument/fieldinject/KeyWithValue";
+  private static final String DISPATCH_CLASS = "datadog/instrument/fieldinject/ObjectStoreDispatch";
 
-  // repackaged support glue
+  // bootstrap glue must be located inside the java.lang namespace for accessibility reasons
+  private static final String BOOT_KEY_CLASS = "java/lang/$Datadog$KeyWithValue";
+  private static final String BOOT_DISPATCH_CLASS = "java/lang/$Datadog$ObjectStoreDispatch";
+
+  // fallback dispatch target
   private static final String GLOBALOBJECTSTORE_CLASS =
       "datadog/instrument/fieldinject/GlobalObjectStore";
-  private static final String GLOBALOBJECTSTORE_STOREKEY_CLASS =
-      GLOBALOBJECTSTORE_CLASS + "$StoreKey";
-  private static final String GLOBALOBJECTSTORE_LOOKUPKEY_CLASS =
-      GLOBALOBJECTSTORE_CLASS + "$LookupKey";
-  private static final String GLOBALOBJECTSTORE_LOOKUPKEYCACHE_CLASS =
-      GLOBALOBJECTSTORE_CLASS + "$LookupKeyCache";
-  private static final String GLOBALOBJECTSTORE_VALUECOMPUTER_CLASS =
-      GLOBALOBJECTSTORE_CLASS + "$ValueComputer";
 
   private static final String OBJECT_CLASS = "java/lang/Object";
   private static final String FUNCTION_CLASS = "java/util/function/Function";
-
-  // bootstrap glue must be located inside the java.lang namespace for accessibility reasons
-  private static final String JAVA_LANG_PREFIX = "java/lang/$Datadog$";
+  private static final String LOOKUP_CLASS = "java/lang/invoke/MethodHandles$Lookup";
+  private static final String LOOKUP_DESCRIPTOR = "L" + LOOKUP_CLASS + ";";
+  private static final String BOOTSTRAP_DESCRIPTOR =
+      "("
+          + LOOKUP_DESCRIPTOR
+          + "Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;";
 
   private static final String INJECTED_STORE_MARKER = "__dd_instrument$";
 
@@ -93,90 +83,43 @@ final class ObjectStoreGlueGenerator {
    * @see GlueGenerator#main
    */
   public static void generateGlue(Path resourcePath, Path javaPath) throws IOException {
-    byte[] keyWithValueBytecode = generateKeyWithValueBytecode();
-    byte[] objectStoreDispatchBytecode = generateObjectStoreDispatchBytecode();
+    byte[] keyWithValueBytecode = generateKey();
+    byte[] objectStoreDispatchBytecode = generateLocalDispatch();
 
     // first generate dispatch glue for the field-inject package
     Path fieldInjectPackagePath = resourcePath.resolveSibling("fieldinject");
     Files.createDirectories(fieldInjectPackagePath);
-    writeClassResource(fieldInjectPackagePath, KEYWITHVALUE_CLASS, keyWithValueBytecode);
-    writeClassResource(
-        fieldInjectPackagePath, OBJECTSTOREDISPATCH_CLASS, objectStoreDispatchBytecode);
+    writeClassResource(fieldInjectPackagePath, KEY_CLASS, keyWithValueBytecode);
+    writeClassResource(fieldInjectPackagePath, DISPATCH_CLASS, objectStoreDispatchBytecode);
 
-    // next collect all the glue we need to repackage for the bootstrap.
-    List<RelocatedClass> relocatedClasses = new ArrayList<>();
-    relocatedClasses.add(
-        new RelocatedClass("KEYWITHVALUE", KEYWITHVALUE_CLASS, keyWithValueBytecode));
-    relocatedClasses.add(
-        new RelocatedClass(
-            "OBJECTSTOREDISPATCH", OBJECTSTOREDISPATCH_CLASS, objectStoreDispatchBytecode));
-    relocatedClasses.add(
-        new RelocatedClass(
-            "GLOBALOBJECTSTORE",
-            GLOBALOBJECTSTORE_CLASS,
-            readClassResource(GLOBALOBJECTSTORE_CLASS)));
-    relocatedClasses.add(
-        new RelocatedClass(
-            "GLOBALOBJECTSTORE_STOREKEY",
-            GLOBALOBJECTSTORE_STOREKEY_CLASS,
-            readClassResource(GLOBALOBJECTSTORE_STOREKEY_CLASS)));
-    relocatedClasses.add(
-        new RelocatedClass(
-            "GLOBALOBJECTSTORE_LOOKUPKEY",
-            GLOBALOBJECTSTORE_LOOKUPKEY_CLASS,
-            readClassResource(GLOBALOBJECTSTORE_LOOKUPKEY_CLASS)));
-    relocatedClasses.add(
-        new RelocatedClass(
-            "GLOBALOBJECTSTORE_LOOKUPKEYCACHE",
-            GLOBALOBJECTSTORE_LOOKUPKEYCACHE_CLASS,
-            readClassResource(GLOBALOBJECTSTORE_LOOKUPKEYCACHE_CLASS)));
-    relocatedClasses.add(
-        new RelocatedClass(
-            "GLOBALOBJECTSTORE_VALUECOMPUTER",
-            GLOBALOBJECTSTORE_VALUECOMPUTER_CLASS,
-            readClassResource(GLOBALOBJECTSTORE_VALUECOMPUTER_CLASS)));
-
-    Map<String, String> renames = new HashMap<>();
-    for (RelocatedClass relocated : relocatedClasses) {
-      renames.put(relocated.originalClass, relocated.relocatedClass);
-    }
-    Remapper remapper = new SimpleRemapper(ASM9, renames);
-
-    // make the bootstrap glue available for class injection
+    // generate bootstrap dispatch glue that binds fallback calls via invokedynamic
+    Remapper remapper = bootRemapper();
     List<String> lines = new ArrayList<>();
     classHeader(lines, "ObjectStoreGlue");
-    lines.add("  /** Shared prefix of bootstrap glue */");
-    lines.add("  String PREFIX = \"" + JAVA_LANG_PREFIX.replace('/', '.') + "\";");
-    for (RelocatedClass relocated : relocatedClasses) {
-      packRelocatedClass(lines, remapper, relocated);
-    }
+    packGlue(lines, "KEY", BOOT_KEY_CLASS, relocate(remapper, keyWithValueBytecode));
+    packGlue(
+        lines,
+        "DISPATCH",
+        BOOT_DISPATCH_CLASS,
+        generateBootDispatch(objectStoreDispatchBytecode, remapper));
     lines.add("}");
     Files.write(javaPath.resolve("ObjectStoreGlue.java"), lines, StandardCharsets.UTF_8);
   }
 
-  /** A class to be relocated into the {@code java.lang} namespace and packed into the glue. */
-  private static final class RelocatedClass {
-    final String constantName;
-    final String originalClass;
-    final String relocatedClass;
-    final byte[] originalBytecode;
-
-    RelocatedClass(String constantName, String originalClass, byte[] originalBytecode) {
-      String simpleName = originalClass.substring(originalClass.lastIndexOf('/') + 1);
-      this.constantName = constantName;
-      this.originalClass = originalClass;
-      this.relocatedClass = JAVA_LANG_PREFIX + simpleName;
-      this.originalBytecode = originalBytecode;
-    }
+  private static Remapper bootRemapper() {
+    Map<String, String> renames = new HashMap<>();
+    renames.put(KEY_CLASS, BOOT_KEY_CLASS);
+    renames.put(DISPATCH_CLASS, BOOT_DISPATCH_CLASS);
+    return new SimpleRemapper(ASM9, renames);
   }
 
   /** Generates bytecode for the {@code KeyWithValue} marker interface. */
-  static byte[] generateKeyWithValueBytecode() {
+  static byte[] generateKey() {
     ClassWriter cw = new ClassWriter(0);
     cw.visit(
         V1_8,
         ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT | ACC_SYNTHETIC,
-        KEYWITHVALUE_CLASS,
+        KEY_CLASS,
         null,
         OBJECT_CLASS,
         null);
@@ -189,15 +132,10 @@ final class ObjectStoreGlueGenerator {
   }
 
   /** Generates bytecode for {@code ObjectStoreDispatch}. */
-  static byte[] generateObjectStoreDispatchBytecode() {
+  static byte[] generateLocalDispatch() {
     ClassWriter cw = new ClassWriter(COMPUTE_FRAMES);
     cw.visit(
-        V1_8,
-        ACC_PUBLIC | ACC_FINAL | ACC_SYNTHETIC,
-        OBJECTSTOREDISPATCH_CLASS,
-        null,
-        OBJECT_CLASS,
-        null);
+        V1_8, ACC_PUBLIC | ACC_FINAL | ACC_SYNTHETIC, DISPATCH_CLASS, null, OBJECT_CLASS, null);
 
     // no constructor: this class is only ever used via its static dispatch methods
 
@@ -220,6 +158,9 @@ final class ObjectStoreGlueGenerator {
         });
     generateDoubleCheckedDispatch(cw, "remove", REMOVE_DESCRIPTOR, mv -> mv.visitInsn(ACONST_NULL));
 
+    // pass-through access to clean-up method
+    generateForwardDispatch(cw, "removeStaleEntries", "removeStaleEntries", "()I");
+
     // weakGet/weakPut skip the fast-path accessor and always go straight to the global store
     generateForwardDispatch(cw, "weakGet", "get", GET_DESCRIPTOR);
     generateForwardDispatch(cw, "weakPut", "put", PUT_DESCRIPTOR);
@@ -228,7 +169,162 @@ final class ObjectStoreGlueGenerator {
     return cw.toByteArray();
   }
 
-  /** Whether the descriptor's 3rd argument is the value to store, by convention. */
+  /** Relocates dispatch and rewrites fallbacks to {@code invokedynamic}. */
+  private static byte[] generateBootDispatch(byte[] local, Remapper remapper) {
+    ClassWriter cw = new ClassWriter(0);
+    Handle bootstrap =
+        new Handle(H_INVOKESTATIC, BOOT_DISPATCH_CLASS, "bootstrap", BOOTSTRAP_DESCRIPTOR, false);
+    new ClassReader(local)
+        .accept(
+            new ClassRemapper(
+                new ClassVisitor(ASM9, cw) {
+                  @Override
+                  public MethodVisitor visitMethod(
+                      int access,
+                      String name,
+                      String descriptor,
+                      String signature,
+                      String[] exceptions) {
+                    return new MethodVisitor(
+                        ASM9, super.visitMethod(access, name, descriptor, signature, exceptions)) {
+                      @Override
+                      public void visitMethodInsn(
+                          int opcode,
+                          String owner,
+                          String name,
+                          String descriptor,
+                          boolean isInterface) {
+                        if (opcode == INVOKESTATIC && GLOBALOBJECTSTORE_CLASS.equals(owner)) {
+                          super.visitInvokeDynamicInsn(name, descriptor, bootstrap);
+                        } else {
+                          super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
+                        }
+                      }
+                    };
+                  }
+
+                  @Override
+                  public void visitEnd() {}
+                },
+                remapper),
+            0);
+    generateBootstrap(cw);
+    cw.visitEnd();
+    return cw.toByteArray();
+  }
+
+  /**
+   * Generates bootstrap initialization and linkage.
+   *
+   * <p>Inject the glue, then initialize it with a lookup scoped to the {@code GlobalObjectStore}.
+   * Wait for initialization to succeed before you redirect {@code ObjectStore} or call dispatch.
+   *
+   * <p>The first binding is permanent. Initialization links all fallback sites before it returns.
+   * It links {@code remove} before {@code getOrCompute} so cleanup needs no further linkage.
+   */
+  private static void generateBootstrap(ClassWriter cw) {
+    cw.visitField(
+            ACC_PRIVATE | ACC_STATIC | ACC_VOLATILE, "globalLookup", LOOKUP_DESCRIPTOR, null, null)
+        .visitEnd();
+    cw.visitField(ACC_PRIVATE | ACC_STATIC, "linked", "Z", null, null).visitEnd();
+
+    // keep the first binding so later initialization cannot split the call sites across stores
+    MethodVisitor mv =
+        cw.visitMethod(
+            ACC_PUBLIC | ACC_STATIC | ACC_SYNCHRONIZED,
+            "initialize",
+            "(" + LOOKUP_DESCRIPTOR + ")V",
+            null,
+            null);
+    mv.visitCode();
+    Label bound = new Label();
+    mv.visitFieldInsn(GETSTATIC, BOOT_DISPATCH_CLASS, "globalLookup", LOOKUP_DESCRIPTOR);
+    mv.visitJumpInsn(IFNONNULL, bound);
+    mv.visitVarInsn(ALOAD, 0);
+    mv.visitFieldInsn(PUTSTATIC, BOOT_DISPATCH_CLASS, "globalLookup", LOOKUP_DESCRIPTOR);
+    mv.visitLabel(bound);
+    mv.visitFrame(F_SAME, 0, null, 0, null);
+
+    Label initialized = new Label();
+    mv.visitFieldInsn(GETSTATIC, BOOT_DISPATCH_CLASS, "linked", "Z");
+    mv.visitJumpInsn(IFNE, initialized);
+
+    // link every actual fallback instruction before ObjectStore is redirected to this glue,
+    // null writes leave the store untouched; getOrCompute's identity result is removed last
+    mv.visitTypeInsn(NEW, OBJECT_CLASS);
+    mv.visitInsn(DUP);
+    mv.visitMethodInsn(INVOKESPECIAL, OBJECT_CLASS, "<init>", "()V", false);
+    mv.visitVarInsn(ASTORE, 1);
+    emitPrelinkCall(mv, "put", PUT_DESCRIPTOR);
+    emitPrelinkCall(mv, "get", GET_DESCRIPTOR);
+    emitPrelinkCall(mv, "getOrPut", GETORPUT_DESCRIPTOR);
+    emitPrelinkCall(mv, "weakGet", GET_DESCRIPTOR);
+    emitPrelinkCall(mv, "weakPut", PUT_DESCRIPTOR);
+    // pre-link remove so linkage failures can't leave getOrCompute's temporary entry behind
+    emitPrelinkCall(mv, "remove", REMOVE_DESCRIPTOR);
+    emitPrelinkCall(mv, "removeStaleEntries", "()I");
+    emitPrelinkCall(mv, "getOrCompute", GETORCOMPUTE_DESCRIPTOR);
+    // finally remove the temporary entry from the store through the already-linked fallback
+    emitPrelinkCall(mv, "remove", REMOVE_DESCRIPTOR);
+
+    // leave linked unset on failure so later calls fail again rather than report success
+    mv.visitInsn(ICONST_1);
+    mv.visitFieldInsn(PUTSTATIC, BOOT_DISPATCH_CLASS, "linked", "Z");
+    mv.visitLabel(initialized);
+    mv.visitFrame(F_SAME, 0, null, 0, null);
+    mv.visitInsn(RETURN);
+    mv.visitMaxs(3, 2);
+    mv.visitEnd();
+
+    // use the stored lookup to bind each fallback by name and type in a ConstantCallSite
+    mv = cw.visitMethod(ACC_PRIVATE | ACC_STATIC, "bootstrap", BOOTSTRAP_DESCRIPTOR, null, null);
+    mv.visitCode();
+    mv.visitTypeInsn(NEW, "java/lang/invoke/ConstantCallSite");
+    mv.visitInsn(DUP);
+    mv.visitFieldInsn(GETSTATIC, BOOT_DISPATCH_CLASS, "globalLookup", LOOKUP_DESCRIPTOR);
+    mv.visitInsn(DUP);
+    mv.visitMethodInsn(INVOKEVIRTUAL, LOOKUP_CLASS, "lookupClass", "()Ljava/lang/Class;", false);
+    mv.visitVarInsn(ALOAD, 1);
+    mv.visitVarInsn(ALOAD, 2);
+    mv.visitMethodInsn(
+        INVOKEVIRTUAL,
+        LOOKUP_CLASS,
+        "findStatic",
+        "(Ljava/lang/Class;Ljava/lang/String;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/MethodHandle;",
+        false);
+    mv.visitMethodInsn(
+        INVOKESPECIAL,
+        "java/lang/invoke/ConstantCallSite",
+        "<init>",
+        "(Ljava/lang/invoke/MethodHandle;)V",
+        false);
+    mv.visitInsn(ARETURN);
+    mv.visitMaxs(6, 3);
+    mv.visitEnd();
+  }
+
+  /** Calls a dispatch method on the temporary key in local 1 to link its fallback instruction. */
+  private static void emitPrelinkCall(MethodVisitor mv, String method, String descriptor) {
+    Type[] args = Type.getArgumentTypes(descriptor);
+    if (args.length > 0) {
+      mv.visitVarInsn(ALOAD, 1);
+      mv.visitInsn(ICONST_0);
+      if (args.length > 2) {
+        if (FUNCTION_CLASS.equals(args[2].getInternalName())) {
+          mv.visitMethodInsn(
+              INVOKESTATIC, FUNCTION_CLASS, "identity", "()Ljava/util/function/Function;", true);
+        } else {
+          mv.visitInsn(ACONST_NULL);
+        }
+      }
+    }
+    mv.visitMethodInsn(INVOKESTATIC, BOOT_DISPATCH_CLASS, method, descriptor, false);
+    if (Type.getReturnType(descriptor).getSort() != Type.VOID) {
+      mv.visitInsn(POP);
+    }
+  }
+
+  /** Whether the descriptor takes a value or a mapping function after the key and store ID. */
   private static boolean hasValueArg(String descriptor) {
     return Type.getArgumentTypes(descriptor).length > 2;
   }
@@ -236,15 +332,11 @@ final class ObjectStoreGlueGenerator {
   /** Generates a method that unconditionally delegates to {@code GlobalObjectStore}. */
   private static void generateForwardDispatch(
       ClassWriter cw, String method, String forwardMethod, String descriptor) {
-    final boolean hasValueArg = hasValueArg(descriptor);
-    final int returnOpcode = Type.getReturnType(descriptor).getOpcode(IRETURN);
-
     final MethodVisitor mv =
         cw.visitMethod(ACC_PUBLIC | ACC_STATIC, method, descriptor, null, null);
 
     mv.visitCode();
-    mv.visitVarInsn(ALOAD, 0);
-    emitFallback(mv, forwardMethod, descriptor, hasValueArg, returnOpcode);
+    emitFallback(mv, forwardMethod, descriptor, 0);
     mv.visitMaxs(-1, -1);
     mv.visitEnd();
   }
@@ -266,17 +358,16 @@ final class ObjectStoreGlueGenerator {
     emitInstanceOfCheck(mv, fallback);
 
     // fast path: ((KeyWithValue) key).accessorMethod(storeId[, value])
-    mv.visitTypeInsn(CHECKCAST, KEYWITHVALUE_CLASS);
+    mv.visitTypeInsn(CHECKCAST, KEY_CLASS);
     mv.visitVarInsn(ILOAD, 1);
     if (hasValueArg) {
       mv.visitVarInsn(ALOAD, 2);
     }
-    mv.visitMethodInsn(
-        INVOKEINTERFACE, KEYWITHVALUE_CLASS, accessorMethod, accessorDescriptor, true);
+    mv.visitMethodInsn(INVOKEINTERFACE, KEY_CLASS, accessorMethod, accessorDescriptor, true);
     mv.visitInsn(returnOpcode);
 
     mv.visitLabel(fallback);
-    emitFallback(mv, method, descriptor, hasValueArg, returnOpcode);
+    emitFallback(mv, method, descriptor, 1);
 
     mv.visitMaxs(-1, -1);
     mv.visitEnd();
@@ -292,6 +383,8 @@ final class ObjectStoreGlueGenerator {
     final boolean hasValueArg = hasValueArg(descriptor);
     final int accessorLocal = hasValueArg ? 3 : 2;
     final int existingLocal = accessorLocal + 1;
+    // getOrPut and getOrCompute return the newly stored value when they write,
+    // remove stores null in a separate slot so it can return the previous value
     final int storedLocal = hasValueArg ? existingLocal : existingLocal + 1;
     final int skipToReturnOpcode = hasValueArg ? IFNONNULL : IFNULL;
 
@@ -311,10 +404,10 @@ final class ObjectStoreGlueGenerator {
     emitInstanceOfCheck(mv, fallback);
 
     // KeyWithValue accessor = (KeyWithValue) key;
-    mv.visitTypeInsn(CHECKCAST, KEYWITHVALUE_CLASS);
+    mv.visitTypeInsn(CHECKCAST, KEY_CLASS);
     mv.visitVarInsn(ASTORE, accessorLocal);
 
-    // Object existing = accessor.$dd_instrument_$get$(storeId);
+    // Object existing = accessor.$get$__dd_instrument$(storeId);
     emitAccessorGet(mv, accessorLocal, existingLocal);
 
     // if (existing [is/isn't] null) return existing;
@@ -326,20 +419,19 @@ final class ObjectStoreGlueGenerator {
     mv.visitInsn(MONITORENTER);
     mv.visitLabel(monitorEntered);
 
-    // existing = accessor.$dd_instrument_$get$(storeId); (re-check now we hold the lock)
+    // existing = accessor.$get$__dd_instrument$(storeId); (recheck under the lock)
     emitAccessorGet(mv, accessorLocal, existingLocal);
 
     mv.visitVarInsn(ALOAD, existingLocal);
     mv.visitJumpInsn(skipToReturnOpcode, skipPut);
 
-    // stored = <valueToStore>; accessor.$dd_instrument_$put$(storeId, stored);
+    // stored = <valueToStore>; accessor.$put$__dd_instrument$(storeId, stored);
     valueToStore.accept(mv);
     mv.visitVarInsn(ASTORE, storedLocal);
     mv.visitVarInsn(ALOAD, accessorLocal);
     mv.visitVarInsn(ILOAD, 1);
     mv.visitVarInsn(ALOAD, storedLocal);
-    mv.visitMethodInsn(
-        INVOKEINTERFACE, KEYWITHVALUE_CLASS, PUT_ACCESSOR, PUT_ACCESSOR_DESCRIPTOR, true);
+    mv.visitMethodInsn(INVOKEINTERFACE, KEY_CLASS, PUT_ACCESSOR, PUT_ACCESSOR_DESCRIPTOR, true);
 
     mv.visitLabel(skipPut);
     mv.visitVarInsn(ALOAD, accessorLocal);
@@ -358,24 +450,26 @@ final class ObjectStoreGlueGenerator {
     mv.visitInsn(ARETURN);
 
     mv.visitLabel(fallback);
-    emitFallback(mv, method, descriptor, hasValueArg, ARETURN);
+    emitFallback(mv, method, descriptor, 1);
 
     mv.visitMaxs(-1, -1);
     mv.visitEnd();
   }
 
-  /**
-   * Emits {@code return GlobalObjectStore.method(key, storeId[, value]);} reusing the key reference
-   * already left on the stack by {@link #emitInstanceOfCheck}.
-   */
+  /** Loads the remaining arguments, then calls the global store. */
   private static void emitFallback(
-      MethodVisitor mv, String method, String descriptor, boolean hasValueArg, int returnOpcode) {
-    mv.visitVarInsn(ILOAD, 1);
-    if (hasValueArg) {
-      mv.visitVarInsn(ALOAD, 2);
+      MethodVisitor mv, String method, String descriptor, int loadedArguments) {
+    Type[] arguments = Type.getArgumentTypes(descriptor);
+    int local = 0;
+    for (int i = 0; i < arguments.length; i++) {
+      Type argument = arguments[i];
+      if (i >= loadedArguments) {
+        mv.visitVarInsn(argument.getOpcode(ILOAD), local);
+      }
+      local += argument.getSize();
     }
     mv.visitMethodInsn(INVOKESTATIC, GLOBALOBJECTSTORE_CLASS, method, descriptor, false);
-    mv.visitInsn(returnOpcode);
+    mv.visitInsn(Type.getReturnType(descriptor).getOpcode(IRETURN));
   }
 
   /**
@@ -385,120 +479,33 @@ final class ObjectStoreGlueGenerator {
   private static void emitInstanceOfCheck(MethodVisitor mv, Label notInjected) {
     mv.visitVarInsn(ALOAD, 0);
     mv.visitInsn(DUP);
-    mv.visitTypeInsn(INSTANCEOF, KEYWITHVALUE_CLASS);
+    mv.visitTypeInsn(INSTANCEOF, KEY_CLASS);
     mv.visitJumpInsn(IFEQ, notInjected);
   }
 
-  /** Emits {@code existing = accessor.$dd_instrument_$get$(storeId);} */
+  /** Emits {@code existing = accessor.$get$__dd_instrument$(storeId);} */
   private static void emitAccessorGet(MethodVisitor mv, int accessorLocal, int existingLocal) {
     mv.visitVarInsn(ALOAD, accessorLocal);
     mv.visitVarInsn(ILOAD, 1);
-    mv.visitMethodInsn(
-        INVOKEINTERFACE, KEYWITHVALUE_CLASS, GET_ACCESSOR, GET_ACCESSOR_DESCRIPTOR, true);
+    mv.visitMethodInsn(INVOKEINTERFACE, KEY_CLASS, GET_ACCESSOR, GET_ACCESSOR_DESCRIPTOR, true);
     mv.visitVarInsn(ASTORE, existingLocal);
   }
 
-  /** Packs a relocated class as a string constant into the generated Java source lines. */
-  private static void packRelocatedClass(
-      List<String> lines, Remapper remapper, RelocatedClass relocated) {
-    String constantName = relocated.constantName;
-    lines.add("  /** Packed bytecode for relocated " + constantName + " */");
+  private static void packGlue(
+      List<String> lines, String constantName, String internalName, byte[] bytecode) {
+    lines.add("  /** Glue Id for " + constantName + " */");
+    lines.add("  String " + constantName + "_ID = \"" + internalName.replace('/', '.') + "\";");
+    lines.add("  /** Packed bytecode for " + constantName + " */");
     lines.add("  String " + constantName + " =");
-    packBytecode(lines, relocate(remapper, relocated.originalBytecode));
+    packBytecode(lines, bytecode);
   }
 
-  /** Relocates the given bytecode with the given remapper, dropping non-essential metadata. */
+  /** Relocates the given bytecode with the given remapper. */
   private static byte[] relocate(Remapper remapper, byte[] originalBytecode) {
     ClassReader cr = new ClassReader(originalBytecode);
     ClassWriter cw = new ClassWriter(0);
-    cr.accept(new MetadataPruner(new ClassRemapper(cw, remapper)), ClassReader.SKIP_DEBUG);
+    cr.accept(new ClassRemapper(cw, remapper), 0);
     return cw.toByteArray();
-  }
-
-  /** Drops annotations and generic signatures, which are unused by the relocated glue. */
-  private static final class MetadataPruner extends ClassVisitor {
-    MetadataPruner(ClassVisitor cv) {
-      super(ASM9, cv);
-    }
-
-    @Override
-    public void visit(
-        int version,
-        int access,
-        String name,
-        String signature,
-        String superName,
-        String[] interfaces) {
-      super.visit(version, access, name, null, superName, interfaces);
-    }
-
-    @Override
-    public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
-      return null;
-    }
-
-    @Override
-    public AnnotationVisitor visitTypeAnnotation(
-        int typeRef, TypePath typePath, String descriptor, boolean visible) {
-      return null;
-    }
-
-    @Override
-    public FieldVisitor visitField(
-        int access, String name, String descriptor, String signature, Object value) {
-      return new FieldVisitor(ASM9, super.visitField(access, name, descriptor, null, value)) {
-        @Override
-        public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
-          return null;
-        }
-
-        @Override
-        public AnnotationVisitor visitTypeAnnotation(
-            int typeRef, TypePath typePath, String descriptor, boolean visible) {
-          return null;
-        }
-      };
-    }
-
-    @Override
-    public MethodVisitor visitMethod(
-        int access, String name, String descriptor, String signature, String[] exceptions) {
-      return new MethodVisitor(
-          ASM9, super.visitMethod(access, name, descriptor, null, exceptions)) {
-        @Override
-        public AnnotationVisitor visitAnnotation(String descriptor, boolean visible) {
-          return null;
-        }
-
-        @Override
-        public AnnotationVisitor visitTypeAnnotation(
-            int typeRef, TypePath typePath, String descriptor, boolean visible) {
-          return null;
-        }
-
-        @Override
-        public void visitAnnotableParameterCount(int parameterCount, boolean visible) {}
-
-        @Override
-        public AnnotationVisitor visitParameterAnnotation(
-            int parameter, String descriptor, boolean visible) {
-          return null;
-        }
-      };
-    }
-  }
-
-  /** Reads the bytecode of an already-compiled class off the classpath. */
-  private static byte[] readClassResource(String internalName) throws IOException {
-    try (InputStream in =
-        ObjectStoreGlueGenerator.class
-            .getClassLoader()
-            .getResourceAsStream(internalName + ".class")) {
-      if (in == null) {
-        throw new IOException("Could not find class on classpath: " + internalName);
-      }
-      return JVM.readAllBytes(in);
-    }
   }
 
   /** Writes the given bytecode as a resource class file under the given package path. */

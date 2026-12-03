@@ -1,22 +1,27 @@
 plugins {
   id("java-common")
   id("instrument-glue")
+  id("instrument-testing")
 }
 
 dependencies {
 
   testImplementation(sourceSets["glue"].output)
   testImplementation(project(":utils"))
+  testImplementation(project(":class-inject"))
   testImplementation(libs.asm.commons)
   testImplementation(libs.asm.util)
 
   jmh("com.blogspot.mydailyjava:weak-lock-free:0.18")
+  jmh(project(":testing"))
+  jmh(project(":class-inject"))
+  jmh(libs.asm.commons)
 }
 
-// include GlobalObjectStore in glue generation, so we can repackage it for injection
-sourceSets["glue"].java {
-  srcDir("src/main/java")
-  include("**/GlobalObjectStore.java")
+val benchmarkAgent = configurations["testAgent"]
+tasks.jmh {
+  dependsOn(benchmarkAgent)
+  jvmArgsPrepend.add(benchmarkAgent.elements.map { "-javaagent:${it.single().asFile.absolutePath}" })
 }
 
 // field-inject generates dispatch + access glue for injection into the bootstrap classpath

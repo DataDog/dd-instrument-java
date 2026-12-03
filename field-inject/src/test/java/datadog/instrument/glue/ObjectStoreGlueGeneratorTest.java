@@ -1,14 +1,13 @@
 package datadog.instrument.glue;
 
+import static java.util.Arrays.asList;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.objectweb.asm.Opcodes.ASM9;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -16,34 +15,43 @@ import org.junit.jupiter.api.Test;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Handle;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.commons.ClassRemapper;
 import org.objectweb.asm.commons.Remapper;
 import org.objectweb.asm.util.CheckClassAdapter;
+import org.tabletest.junit.TableTest;
 
 class ObjectStoreGlueGeneratorTest {
 
   @Test
-  void keyWithValueBytecodePassesVerification() {
-    verifyAll(ObjectStoreGlueGenerator.generateKeyWithValueBytecode());
+  void keyBytecodeVerifies() {
+    verifyAll(ObjectStoreGlueGenerator.generateKey());
   }
 
   @Test
-  void objectStoreDispatchBytecodePassesVerification() {
-    verifyAll(ObjectStoreGlueGenerator.generateObjectStoreDispatchBytecode());
+  void localDispatchVerifies() {
+    verifyAll(ObjectStoreGlueGenerator.generateLocalDispatch());
   }
 
-  @Test
-  void objectStoreDispatchFallbacksMatchGlobalObjectStoreSignatures() throws Exception {
+  @TableTest({
+    "bootstrap",
+    "false    ",
+    "true     "
+  })
+  void fallbacksMatchStoreSignatures(boolean bootstrap) throws Exception {
     // GlobalObjectStore is package-private, so look it up by name
     Class<?> globalObjectStore = Class.forName("datadog.instrument.fieldinject.GlobalObjectStore");
 
     // collect every static call the generated dispatch makes to GlobalObjectStore
     String globalObjectStoreClass = Type.getInternalName(globalObjectStore);
     Set<String> fallbackCalls = new TreeSet<>();
-    new ClassReader(ObjectStoreGlueGenerator.generateObjectStoreDispatchBytecode())
+    new ClassReader(
+            bootstrap
+                ? Glue.unpackBytecode(ObjectStoreGlue.DISPATCH)
+                : ObjectStoreGlueGenerator.generateLocalDispatch())
         .accept(
             new ClassVisitor(ASM9) {
               @Override
@@ -62,8 +70,19 @@ class ObjectStoreGlueGeneratorTest {
                       String descriptor,
                       boolean isInterface) {
                     if (opcode == Opcodes.INVOKESTATIC && owner.equals(globalObjectStoreClass)) {
+                      assertThat(bootstrap).isFalse();
                       fallbackCalls.add(name + descriptor);
                     }
+                  }
+
+                  @Override
+                  public void visitInvokeDynamicInsn(
+                      String name, String descriptor, Handle target, Object... arguments) {
+                    assertThat(bootstrap).isTrue();
+                    assertThat(target.getOwner())
+                        .isEqualTo(ObjectStoreGlue.DISPATCH_ID.replace('.', '/'));
+                    assertThat(target.getName()).isEqualTo("bootstrap");
+                    fallbackCalls.add(name + descriptor);
                   }
                 };
               }
@@ -93,11 +112,12 @@ class ObjectStoreGlueGeneratorTest {
   }
 
   @Test
-  void relocatedGlueClassesPassVerification() throws Exception {
+  void bootstrapGlueVerifies() {
     List<byte[]> relocatedBytecode = relocatedBytecode();
 
-    // KeyWithValue, ObjectStoreDispatch, GlobalObjectStore + $StoreKey + $LookupKey
-    assertThat(relocatedBytecode).hasSize(7);
+    assertThat(relocatedBytecode)
+        .extracting(bytecode -> new ClassReader(bytecode).getClassName().replace('/', '.'))
+        .containsExactly(ObjectStoreGlue.KEY_ID, ObjectStoreGlue.DISPATCH_ID);
 
     // the relocated classes reference each other by their new java.lang names, which can't be
     // loaded via a normal class loader (the JVM forbids defining classes into java.* packages
@@ -111,7 +131,7 @@ class ObjectStoreGlueGeneratorTest {
   }
 
   @Test
-  void relocatedGlueClassesOnlyReferenceRelocatedTypes() throws Exception {
+  void bootstrapGlueHasNoLocalTypeReferences() {
     // catches nested/helper classes missing from the relocation list, which would otherwise
     // only fail at runtime with NoClassDefFoundError when loaded from the bootstrap classpath
     Set<String> unrelocatedTypes = new TreeSet<>();
@@ -132,15 +152,9 @@ class ObjectStoreGlueGeneratorTest {
   }
 
   /** Unpacks the relocated bytecode from the build-time generated {@code ObjectStoreGlue}. */
-  private static List<byte[]> relocatedBytecode() throws IllegalAccessException {
-    // ObjectStoreGlue is generated at build-time and already compiled onto the test classpath
-    List<byte[]> relocatedBytecode = new ArrayList<>();
-    for (Field field : ObjectStoreGlue.class.getFields()) {
-      if (field.getType() == String.class && !field.getName().equals("PREFIX")) {
-        relocatedBytecode.add(Glue.unpackBytecode((String) field.get(null)));
-      }
-    }
-    return relocatedBytecode;
+  private static List<byte[]> relocatedBytecode() {
+    return asList(
+        Glue.unpackBytecode(ObjectStoreGlue.KEY), Glue.unpackBytecode(ObjectStoreGlue.DISPATCH));
   }
 
   /** Performs structural checks without resolving referenced types */
