@@ -9,6 +9,9 @@ import java.lang.invoke.MethodHandles;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import org.junit.jupiter.api.Test;
 
@@ -47,6 +50,39 @@ class BootstrapDispatchInitializationTest {
   }
 
   @Test
+  void initializationClearsTemporaryEntry() throws Exception {
+    Class<?> dispatch = newBootstrapDispatch();
+    RecordingStore.entries.clear();
+    RecordingStore.computeCalls.set(0);
+
+    initialize(dispatch, MethodHandles.lookup().in(RecordingStore.class));
+
+    assertThat(RecordingStore.computeCalls).hasValue(1);
+    assertThat(RecordingStore.entries).isEmpty();
+  }
+
+  @Test
+  void partialLinkageFailurePersists() throws Exception {
+    Class<?> dispatch = newBootstrapDispatch();
+
+    assertThatThrownBy(() -> initialize(dispatch, MethodHandles.lookup().in(PartialStore.class)))
+        .isInstanceOf(InvocationTargetException.class)
+        .hasCauseInstanceOf(BootstrapMethodError.class)
+        .cause()
+        .cause()
+        .isInstanceOf(NoSuchMethodException.class)
+        .hasMessageContaining("getOrCompute");
+    Method get = dispatch.getMethod("get", Object.class, int.class);
+    Object key = new Object();
+    assertThat(get.invoke(null, key, 0)).isEqualTo("other store");
+
+    assertThatThrownBy(() -> initialize(dispatch))
+        .isInstanceOf(InvocationTargetException.class)
+        .hasCauseInstanceOf(BootstrapMethodError.class);
+    assertThat(get.invoke(null, key, 0)).isEqualTo("other store");
+  }
+
+  @Test
   void firstLookupWins() throws Exception {
     Class<?> dispatch = newBootstrapDispatch();
     Method get = dispatch.getMethod("get", Object.class, int.class);
@@ -78,7 +114,7 @@ class BootstrapDispatchInitializationTest {
   }
 
   @Test
-  void incorrectFirstLookupCannotBeReplaced() throws Exception {
+  void incorrectFirstLookupCannotBeReplaced() {
     Class<?> dispatch = newBootstrapDispatch();
     // The lookup must be scoped to GlobalObjectStore, not merely originate in its package.
     assertThatThrownBy(() -> initialize(dispatch, MethodHandles.lookup()))
@@ -92,16 +128,17 @@ class BootstrapDispatchInitializationTest {
         .hasCauseInstanceOf(BootstrapMethodError.class);
   }
 
-  @Test
-  void cleanupReturnsBoundStoreResult() throws Exception {
-    Class<?> dispatch = newBootstrapDispatch();
-    initialize(dispatch, MethodHandles.lookup().in(OtherStore.class));
-
-    assertThat(dispatch.getMethod("removeStaleEntries").invoke(null)).isEqualTo(42);
+  /** A valid alternate target that makes an unintended rebind observable. */
+  @SuppressWarnings("unused") // Linked by generated bootstrap dispatch.
+  public static class OtherStore extends PartialStore {
+    public static Object getOrCompute(Object key, int storeId, Function<?, ?> function) {
+      return "other store";
+    }
   }
 
-  /** A valid alternate target that makes an unintended rebind observable. */
-  public static class OtherStore {
+  /** Links every fallback except getOrCompute, so initialization fails after partial success. */
+  @SuppressWarnings("unused") // Linked by generated bootstrap dispatch.
+  public static class PartialStore {
     public static Object get(Object key, int storeId) {
       return "other store";
     }
@@ -112,16 +149,47 @@ class BootstrapDispatchInitializationTest {
       return "other store";
     }
 
-    public static Object getOrCompute(Object key, int storeId, Function<?, ?> function) {
-      return "other store";
-    }
-
     public static Object remove(Object key, int storeId) {
       return "other store";
     }
+  }
 
-    public static int removeStaleEntries() {
-      return 42;
+  /** Retains computed entries until remove is called, making initialization cleanup observable. */
+  @SuppressWarnings("unused") // Linked by generated bootstrap dispatch.
+  public static class RecordingStore {
+    static final Map<Object, Object> entries = new IdentityHashMap<>();
+    static final AtomicInteger computeCalls = new AtomicInteger();
+
+    public static Object get(Object key, int storeId) {
+      return entries.get(key);
+    }
+
+    public static void put(Object key, int storeId, Object value) {
+      if (value == null) {
+        entries.remove(key);
+      } else {
+        entries.put(key, value);
+      }
+    }
+
+    public static Object getOrPut(Object key, int storeId, Object value) {
+      Object existing = entries.get(key);
+      if (existing != null) {
+        return existing;
+      }
+      put(key, storeId, value);
+      return value;
+    }
+
+    public static Object getOrCompute(Object key, int storeId, Function<Object, Object> function) {
+      computeCalls.incrementAndGet();
+      Object value = function.apply(key);
+      entries.put(key, value);
+      return value;
+    }
+
+    public static Object remove(Object key, int storeId) {
+      return entries.remove(key);
     }
   }
 }

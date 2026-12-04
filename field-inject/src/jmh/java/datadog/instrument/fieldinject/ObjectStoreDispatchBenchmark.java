@@ -22,7 +22,10 @@ import org.openjdk.jmh.annotations.State;
 import org.openjdk.jmh.annotations.Threads;
 import org.openjdk.jmh.annotations.Warmup;
 
-/** Runs with the testing jar supplied through -javaagent, including in each JMH fork. */
+/**
+ * Compares dispatch alternatives across key storage paths. Runs with the testing jar supplied
+ * through -javaagent, including in each JMH fork.
+ */
 @State(Scope.Thread)
 @BenchmarkMode(Mode.AverageTime)
 @OutputTimeUnit(NANOSECONDS)
@@ -38,8 +41,11 @@ public class ObjectStoreDispatchBenchmark {
   private static final String KEY_TYPE = "benchmark.Dispatch.Key";
   private static final String VALUE_TYPE = "benchmark.Dispatch.Value";
 
-  @Param({"direct", "finalHandle", "indy"})
+  @Param({"direct", "finalHandle", "indy", "indyShared"})
   public String dispatch;
+
+  @Param({"uninjected", "injected", "weakFallback"})
+  public String storage;
 
   private final Object[] keys = new Object[KEY_COUNT];
   private final Object[] absentKeys = new Object[KEY_COUNT];
@@ -50,33 +56,41 @@ public class ObjectStoreDispatchBenchmark {
 
   @Setup
   public void setup() throws Exception {
-    DispatchBenchmarkSupport.install(dispatch);
+    String dispatchClass = DispatchBenchmarkSupport.install(dispatch);
+    DispatchBenchmarkSupport.populateKeys(storage, dispatchClass, keys, absentKeys);
     store = ObjectStore.of(KEY_TYPE, VALUE_TYPE);
     for (int i = 0; i < KEY_COUNT; i++) {
-      keys[i] = new Object();
-      absentKeys[i] = new Object();
       store.put(keys[i], value);
     }
-    verifyFallback();
+    verifyDispatch();
   }
 
-  private void verifyFallback() {
-    Object key = new Object();
+  private void verifyDispatch() throws Exception {
+    verifyOperations(new Object());
+    verifyOperations(absentKeys[0]);
+    if (store.get(keys[0]) != value) {
+      throw new AssertionError("Stored value missing: " + dispatch + "/" + storage);
+    }
+    int remaining = DispatchBenchmarkSupport.removeStaleEntries();
+    if (!storage.equals("injected") && remaining < KEY_COUNT) {
+      throw new AssertionError("Cleanup missed live entries: " + dispatch + "/" + storage);
+    }
+    int storeId = ObjectStoreIds.objectStoreId(KEY_TYPE, VALUE_TYPE);
+    Object expectedGlobalValue =
+        !dispatch.equals("direct") && !storage.equals("injected") ? value : null;
+    if (GlobalObjectStore.get(keys[0], storeId) != expectedGlobalValue) {
+      throw new AssertionError("Unexpected global storage: " + dispatch + "/" + storage);
+    }
+  }
+
+  private void verifyOperations(Object key) {
     if (store.get(key) != null
         || store.getOrPut(key, value) != value
         || store.getOrCompute(key, factory) != value
         || store.remove(key) != value
         || store.getOrCompute(key, factory) != value
         || store.remove(key) != value) {
-      throw new AssertionError("Global fallback failed: " + dispatch);
-    }
-    ObjectStore.removeStaleEntries();
-    int storeId = ObjectStoreIds.objectStoreId(KEY_TYPE, VALUE_TYPE);
-    if (!dispatch.equals("direct") && GlobalObjectStore.get(keys[0], storeId) != value) {
-      throw new AssertionError("Bridge did not use the original global store");
-    }
-    if (dispatch.equals("direct") && GlobalObjectStore.get(keys[0], storeId) != null) {
-      throw new AssertionError("Direct baseline did not use the bootstrap global store");
+      throw new AssertionError("Dispatch operations failed: " + dispatch + "/" + storage);
     }
   }
 

@@ -1,6 +1,7 @@
 package datadog.instrument.fieldinject;
 
 import static datadog.instrument.fieldinject.ObjectStoreIds.objectStoreId;
+import static datadog.instrument.fieldinject.ObjectStoreTestKeys.fastPathKey;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
@@ -46,7 +47,6 @@ class LocalDispatchTest {
   private Method removeMethod;
   private Method weakGetMethod;
   private Method weakPutMethod;
-  private Method removeStaleEntriesMethod;
 
   @BeforeEach
   void loadGeneratedClasses() throws Exception {
@@ -66,14 +66,13 @@ class LocalDispatchTest {
     removeMethod = dispatchClass.getMethod("remove", Object.class, int.class);
     weakGetMethod = dispatchClass.getMethod("weakGet", Object.class, int.class);
     weakPutMethod = dispatchClass.getMethod("weakPut", Object.class, int.class, Object.class);
-    removeStaleEntriesMethod = dispatchClass.getMethod("removeStaleEntries");
   }
 
   @Test
   void fastPathRoundTripsThroughAccessorAndBypassesGlobalStore() throws Exception {
     int storeId = objectStoreId("test.Dispatch.FastPath.Key", "test.Dispatch.FastPath.Value");
     Map<Integer, Object> backing = Collections.synchronizedMap(new HashMap<>());
-    Object key = fastPathKey(backing);
+    Object key = fastPathKey(keyWithValueClass, backing);
 
     // seed the global store, so we can tell if the fast path ever reads from or writes to it
     GlobalObjectStore.put(key, storeId, "global");
@@ -128,7 +127,7 @@ class LocalDispatchTest {
   void getOrPutOnlySetsAccessorWhenAbsent() throws Exception {
     int storeId = objectStoreId("test.Dispatch.GetOrPut.Key", "test.Dispatch.GetOrPut.Value");
     Map<Integer, Object> backing = Collections.synchronizedMap(new HashMap<>());
-    Object key = fastPathKey(backing);
+    Object key = fastPathKey(keyWithValueClass, backing);
 
     assertThat(getOrPutMethod.invoke(null, key, storeId, "first")).isEqualTo("first");
     assertThat(backing.get(storeId)).isEqualTo("first");
@@ -144,7 +143,7 @@ class LocalDispatchTest {
     int storeId =
         objectStoreId("test.Dispatch.GetOrCompute.Key", "test.Dispatch.GetOrCompute.Value");
     Map<Integer, Object> backing = Collections.synchronizedMap(new HashMap<>());
-    Object key = fastPathKey(backing);
+    Object key = fastPathKey(keyWithValueClass, backing);
     AtomicReference<Object> receivedKey = new AtomicReference<>();
 
     Function<Object, Object> computeOnce =
@@ -172,7 +171,7 @@ class LocalDispatchTest {
   void removeReturnsPreviousValueAndClearsAccessor() throws Exception {
     int storeId = objectStoreId("test.Dispatch.Remove.Key", "test.Dispatch.Remove.Value");
     Map<Integer, Object> backing = Collections.synchronizedMap(new HashMap<>());
-    Object key = fastPathKey(backing);
+    Object key = fastPathKey(keyWithValueClass, backing);
     backing.put(storeId, "existing");
 
     assertThat(removeMethod.invoke(null, key, storeId)).isEqualTo("existing");
@@ -303,6 +302,61 @@ class LocalDispatchTest {
         .allMatch(winner::equals);
   }
 
+  @Test
+  void concurrentRemovalHasSingleWinner() throws Exception {
+    int storeId =
+        objectStoreId("test.Dispatch.ConcurrentRemove.Key", "test.Dispatch.ConcurrentRemove.Value");
+    Map<Integer, Object> backing = Collections.synchronizedMap(new HashMap<>());
+    backing.put(storeId, "existing");
+    CountDownLatch initialReads = new CountDownLatch(2);
+    AtomicInteger getterCalls = new AtomicInteger();
+    AtomicInteger setterCalls = new AtomicInteger();
+    Object key =
+        Proxy.newProxyInstance(
+            keyWithValueClass.getClassLoader(),
+            new Class<?>[] {keyWithValueClass},
+            (proxy, method, args) -> {
+              if (args.length == 1) {
+                if (getterCalls.incrementAndGet() <= 2) {
+                  initialReads.countDown();
+                  if (!initialReads.await(10, TimeUnit.SECONDS)) {
+                    throw new AssertionError("both removers must reach the initial accessor read");
+                  }
+                  // Both callers must observe the value before either can remove it.
+                  return "existing";
+                }
+                return backing.get((Integer) args[0]);
+              }
+              setterCalls.incrementAndGet();
+              backing.put((Integer) args[0], args[1]);
+              return null;
+            });
+
+    ExecutorService executor =
+        Executors.newFixedThreadPool(
+            2,
+            r -> {
+              Thread thread = new Thread(r, "dispatch-remove");
+              thread.setDaemon(true);
+              return thread;
+            });
+    List<Object> results = new ArrayList<>();
+    try {
+      java.util.concurrent.Future<Object> first =
+          executor.submit(() -> removeMethod.invoke(null, key, storeId));
+      java.util.concurrent.Future<Object> second =
+          executor.submit(() -> removeMethod.invoke(null, key, storeId));
+      results.add(first.get(10, TimeUnit.SECONDS));
+      results.add(second.get(10, TimeUnit.SECONDS));
+    } finally {
+      executor.shutdownNow();
+    }
+
+    assertThat(results).containsExactlyInAnyOrder("existing", null);
+    assertThat(setterCalls).hasValue(1);
+    assertThat(backing.get(storeId)).isNull();
+  }
+
   @TableTest({
     "failurePoint",
     "'compute'   ",
@@ -369,7 +423,7 @@ class LocalDispatchTest {
   void nullComputedValueIsNotCachedAndCanBeRetried() throws Exception {
     int storeId = objectStoreId("test.Dispatch.NullCompute.Key", "test.Dispatch.NullCompute.Value");
     Map<Integer, Object> backing = Collections.synchronizedMap(new HashMap<>());
-    Object key = fastPathKey(backing);
+    Object key = fastPathKey(keyWithValueClass, backing);
     AtomicInteger calls = new AtomicInteger();
     Function<Object, Object> compute = k -> calls.incrementAndGet() <= 2 ? null : "computed";
 
@@ -394,7 +448,7 @@ class LocalDispatchTest {
     int remaining;
     WeakReference<Object> gcProbe;
     do {
-      remaining = (Integer) removeStaleEntriesMethod.invoke(null);
+      remaining = ObjectStore.removeStaleEntries();
       // An independent probe distinguishes unavailable GC from a value retained by broken cleanup.
       gcProbe = new WeakReference<>(new Object());
       System.gc();
@@ -418,22 +472,6 @@ class LocalDispatchTest {
     Object value = new Object();
     putMethod.invoke(null, key, storeId, value);
     return new WeakReference<>(value);
-  }
-
-  /**
-   * Creates a {@code KeyWithValue} proxy backed by a plain map, simulating a field-injected key.
-   */
-  private Object fastPathKey(Map<Integer, Object> backing) {
-    InvocationHandler handler =
-        (proxy, method, args) -> {
-          if (args.length == 1) {
-            return backing.get((Integer) args[0]);
-          }
-          backing.put((Integer) args[0], args[1]);
-          return null;
-        };
-    return Proxy.newProxyInstance(
-        keyWithValueClass.getClassLoader(), new Class<?>[] {keyWithValueClass}, handler);
   }
 
   /**

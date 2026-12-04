@@ -6,6 +6,8 @@ import datadog.instrument.glue.ObjectStoreGlue;
 import datadog.instrument.testing.TestAgent;
 import java.lang.invoke.MethodHandles;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.UnaryOperator;
+import javax.annotation.Nullable;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
@@ -26,8 +28,7 @@ final class ObjectStoreDispatchTestSupport {
     BOOT_KEY_WITH_VALUE =
         ClassInjector.injectBootClass(
             ObjectStoreGlue.KEY_ID, Glue.unpackBytecode(ObjectStoreGlue.KEY));
-    BOOT_DISPATCH =
-        ClassInjector.injectBootClass(DISPATCH_NAME, Glue.unpackBytecode(ObjectStoreGlue.DISPATCH));
+    BOOT_DISPATCH = newBootstrapDispatch();
   }
 
   private ObjectStoreDispatchTestSupport() {}
@@ -43,24 +44,39 @@ final class ObjectStoreDispatchTestSupport {
   /** Isolates first-binding and failed-linkage state without relying on test execution order. */
   static Class<?> newBootstrapDispatch() {
     String name = DISPATCH_NAME + "$Test" + NEXT_ID.incrementAndGet();
+    return injectCopy(
+        new ClassReader(Glue.unpackBytecode(ObjectStoreGlue.DISPATCH)),
+        name,
+        null,
+        visitor ->
+            new ClassVisitor(Opcodes.ASM9, visitor) {
+              @Override
+              public FieldVisitor visitField(
+                  int access, String field, String descriptor, String signature, Object value) {
+                // Let tests invalidate bootstrap without affecting already linked call sites.
+                if (field.equals("globalLookup")) {
+                  access = (access & ~Opcodes.ACC_PRIVATE) | Opcodes.ACC_PUBLIC;
+                }
+                return super.visitField(access, field, descriptor, signature, value);
+              }
+            });
+  }
+
+  /** Copies a class under a new binary name; a null loader selects the bootstrap loader. */
+  static Class<?> injectCopy(
+      ClassReader original,
+      String newName,
+      @Nullable ClassLoader loader,
+      UnaryOperator<ClassVisitor> transform) {
     ClassWriter cw = new ClassWriter(0);
-    new ClassReader(Glue.unpackBytecode(ObjectStoreGlue.DISPATCH))
-        .accept(
-            new ClassRemapper(
-                new ClassVisitor(Opcodes.ASM9, cw) {
-                  @Override
-                  public FieldVisitor visitField(
-                      int access, String field, String descriptor, String signature, Object value) {
-                    // Let tests invalidate bootstrap without affecting already linked call sites.
-                    if (field.equals("globalLookup")) {
-                      access = (access & ~Opcodes.ACC_PRIVATE) | Opcodes.ACC_PUBLIC;
-                    }
-                    return super.visitField(access, field, descriptor, signature, value);
-                  }
-                },
-                new SimpleRemapper(
-                    Opcodes.ASM9, DISPATCH_NAME.replace('.', '/'), name.replace('.', '/'))),
-            0);
-    return ClassInjector.injectBootClass(name, cw.toByteArray());
+    original.accept(
+        new ClassRemapper(
+            transform.apply(cw),
+            new SimpleRemapper(Opcodes.ASM9, original.getClassName(), newName.replace('.', '/'))),
+        0);
+    byte[] bytecode = cw.toByteArray();
+    return loader == null
+        ? ClassInjector.injectBootClass(newName, bytecode)
+        : ClassInjector.injectClass(newName, bytecode, loader);
   }
 }

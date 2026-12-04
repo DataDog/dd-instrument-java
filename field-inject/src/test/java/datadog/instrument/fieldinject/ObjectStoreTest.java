@@ -509,7 +509,7 @@ class ObjectStoreTest {
     // Pick two key types landing on different shards, matching ObjectStoreShardingTest's approach.
     String loadedKeyType = "test.ShardIsolation.LoadedKey";
     int loadedStoreId = objectStoreId(loadedKeyType, "test.ShardIsolation.Value");
-    String quietKeyType = null;
+    String quietKeyType;
     int suffix = 0;
     while (true) {
       String candidate = "test.ShardIsolation.QuietKey" + suffix;

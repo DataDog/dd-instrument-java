@@ -10,13 +10,13 @@ import java.lang.invoke.MethodHandle;
 import java.util.function.Function;
 
 /** Its fields and methods are copied into the generated final-handle dispatcher. */
+@SuppressWarnings("unused") // Methods are copied into generated benchmark bytecode.
 final class FinalHandleFallback {
   private static final MethodHandle GET = DispatchBridge.target("get");
   private static final MethodHandle PUT = DispatchBridge.target("put");
   private static final MethodHandle GET_OR_PUT = DispatchBridge.target("getOrPut");
   private static final MethodHandle GET_OR_COMPUTE = DispatchBridge.target("getOrCompute");
   private static final MethodHandle REMOVE = DispatchBridge.target("remove");
-  private static final MethodHandle CLEAN = DispatchBridge.target("removeStaleEntries");
 
   private FinalHandleFallback() {}
 
@@ -39,9 +39,5 @@ final class FinalHandleFallback {
 
   public static Object remove(Object key, int storeId) throws Throwable {
     return (Object) REMOVE.invokeExact(key, storeId);
-  }
-
-  public static int removeStaleEntries() throws Throwable {
-    return (int) CLEAN.invokeExact();
   }
 }
