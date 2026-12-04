@@ -6,9 +6,6 @@ import static datadog.instrument.fieldinject.ObjectStoreDispatchTestSupport.inje
 import static datadog.instrument.fieldinject.ObjectStoreIds.objectStoreId;
 import static datadog.instrument.fieldinject.ObjectStoreTestKeys.fastPathKey;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.objectweb.asm.Opcodes.ACC_STATIC;
-import static org.objectweb.asm.Opcodes.ASM9;
-import static org.objectweb.asm.Opcodes.INVOKESTATIC;
 
 import java.lang.reflect.Method;
 import java.util.HashMap;
@@ -16,8 +13,6 @@ import java.util.Map;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeAll;
 import org.objectweb.asm.ClassReader;
-import org.objectweb.asm.ClassVisitor;
-import org.objectweb.asm.MethodVisitor;
 import org.tabletest.junit.TableTest;
 
 class ObjectStoreDispatchTransformationTest {
@@ -85,41 +80,6 @@ class ObjectStoreDispatchTransformationTest {
         new ClassReader(original),
         name,
         ObjectStore.class.getClassLoader(),
-        visitor ->
-            new ClassVisitor(ASM9, visitor) {
-              @Override
-              public MethodVisitor visitMethod(
-                  int access,
-                  String name,
-                  String descriptor,
-                  String signature,
-                  String[] exceptions) {
-                MethodVisitor mv =
-                    super.visitMethod(access, name, descriptor, signature, exceptions);
-                if ((access & ACC_STATIC) != 0) {
-                  return mv;
-                }
-                return new RedirectToDispatch(mv, dispatchClass);
-              }
-            });
-  }
-
-  private static final class RedirectToDispatch extends MethodVisitor {
-    private final String dispatchClass;
-
-    RedirectToDispatch(MethodVisitor mv, String dispatchClass) {
-      super(ASM9, mv);
-      this.dispatchClass = dispatchClass;
-    }
-
-    @Override
-    public void visitMethodInsn(
-        int opcode, String owner, String name, String descriptor, boolean isInterface) {
-      if (opcode == INVOKESTATIC
-          && owner.equals("datadog/instrument/fieldinject/GlobalObjectStore")) {
-        owner = dispatchClass;
-      }
-      super.visitMethodInsn(opcode, owner, name, descriptor, isInterface);
-    }
+        visitor -> new FieldInjector.DispatchPatch(visitor, dispatchClass));
   }
 }

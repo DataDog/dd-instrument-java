@@ -5,16 +5,16 @@ plugins {
 }
 
 dependencies {
+  implementation(libs.asm)
+  implementation(project(":class-inject"))
 
   testImplementation(sourceSets["glue"].output)
   testImplementation(project(":utils"))
-  testImplementation(project(":class-inject"))
   testImplementation(libs.asm.commons)
   testImplementation(libs.asm.util)
 
   jmh("com.blogspot.mydailyjava:weak-lock-free:0.18")
   jmh(project(":testing"))
-  jmh(project(":class-inject"))
   jmh(libs.asm.commons)
 }
 
