@@ -14,11 +14,17 @@ import java.lang.invoke.MethodType;
 import java.util.Collections;
 import java.util.Map;
 
-/** Template copied to the bootstrap loader before either bridge is linked. */
+/** Bootstrap template for benchmark fallback linkage and direct-store cleanup. */
+@SuppressWarnings("unused") // Called reflectively or from generated benchmark bytecode.
 public final class DispatchBridge {
   private static Map<String, MethodHandle> targets = Collections.emptyMap();
 
   private DispatchBridge() {}
+
+  /** Sweeps the relocated store used by the direct benchmark baseline. */
+  public static int removeStaleEntries() {
+    return GlobalObjectStore.removeStaleEntries();
+  }
 
   public static void initialize(Map<String, MethodHandle> handles) {
     targets = handles;

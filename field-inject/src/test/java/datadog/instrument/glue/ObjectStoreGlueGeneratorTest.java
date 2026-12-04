@@ -8,6 +8,7 @@ import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeSet;
@@ -28,7 +29,7 @@ class ObjectStoreGlueGeneratorTest {
 
   @Test
   void keyBytecodeVerifies() {
-    verifyAll(ObjectStoreGlueGenerator.generateKey());
+    verifyAll(ObjectStoreGlueGenerator.generateLocalKey());
   }
 
   @Test
@@ -48,6 +49,8 @@ class ObjectStoreGlueGeneratorTest {
     // collect every static call the generated dispatch makes to GlobalObjectStore
     String globalObjectStoreClass = Type.getInternalName(globalObjectStore);
     Set<String> fallbackCalls = new TreeSet<>();
+    Set<String> dispatchMethods = new TreeSet<>();
+    List<String> dynamicDispatchMethods = new ArrayList<>();
     new ClassReader(
             bootstrap
                 ? Glue.unpackBytecode(ObjectStoreGlue.DISPATCH)
@@ -61,6 +64,11 @@ class ObjectStoreGlueGeneratorTest {
                   String descriptor,
                   String signature,
                   String[] exceptions) {
+                if ((access & (Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC))
+                    == (Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC)) {
+                  dispatchMethods.add(name + descriptor);
+                }
+                String dispatchMethod = name;
                 return new MethodVisitor(ASM9) {
                   @Override
                   public void visitMethodInsn(
@@ -82,6 +90,7 @@ class ObjectStoreGlueGeneratorTest {
                     assertThat(target.getOwner())
                         .isEqualTo(ObjectStoreGlue.DISPATCH_ID.replace('.', '/'));
                     assertThat(target.getName()).isEqualTo("bootstrap");
+                    dynamicDispatchMethods.add(dispatchMethod);
                     fallbackCalls.add(name + descriptor);
                   }
                 };
@@ -98,10 +107,31 @@ class ObjectStoreGlueGeneratorTest {
       }
     }
 
-    assertThat(fallbackCalls).isNotEmpty();
+    Set<String> expectedFallbackCalls =
+        new TreeSet<>(
+            asList(
+                "get(Ljava/lang/Object;I)Ljava/lang/Object;",
+                "put(Ljava/lang/Object;ILjava/lang/Object;)V",
+                "getOrPut(Ljava/lang/Object;ILjava/lang/Object;)Ljava/lang/Object;",
+                "getOrCompute(Ljava/lang/Object;ILjava/util/function/Function;)Ljava/lang/Object;",
+                "remove(Ljava/lang/Object;I)Ljava/lang/Object;"));
+    Set<String> expectedDispatchMethods = new TreeSet<>(expectedFallbackCalls);
+    expectedDispatchMethods.add("weakGet(Ljava/lang/Object;I)Ljava/lang/Object;");
+    expectedDispatchMethods.add("weakPut(Ljava/lang/Object;ILjava/lang/Object;)V");
+    if (bootstrap) {
+      expectedDispatchMethods.add("initialize(Ljava/lang/invoke/MethodHandles$Lookup;)V");
+    }
+
+    assertThat(dispatchMethods).containsExactlyInAnyOrderElementsOf(expectedDispatchMethods);
+    assertThat(fallbackCalls).containsExactlyInAnyOrderElementsOf(expectedFallbackCalls);
     assertThat(accessibleStaticMethods)
         .as("generated fallbacks must match non-private static methods on GlobalObjectStore")
         .containsAll(fallbackCalls);
+    if (bootstrap) {
+      assertThat(dynamicDispatchMethods)
+          .as("get/put share the five indy instructions through weakGet/weakPut")
+          .containsExactlyInAnyOrder("weakGet", "weakPut", "getOrPut", "getOrCompute", "remove");
+    }
   }
 
   /** Perform strict class verification, like -Xverify:all */
