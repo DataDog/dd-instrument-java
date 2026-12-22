@@ -172,7 +172,7 @@ Validation note: the bridge test uses a null buffer to exercise a failure before
 - [x] **Step 2: Run** `./gradlew :field-inject:test --tests '*InjectableStoresTest*'` — Expected: FAIL.
 - [x] **Step 3: Implement.**
 - [x] **Step 4: Run** — Expected: PASS.
-- [ ] **Step 5: Commit** — `git commit -m "Add injectable store registry"`
+- [x] **Step 5: Commit** — `git commit -m "Add injectable store registry"`
 
 ### Task 6: Decider cache and `InjectionState` applicability over loaded classes
 
@@ -195,10 +195,10 @@ Validation note: the bridge test uses a null buffer to exercise a failure before
 - `of` and `applicable` are instance methods on `FieldInjectDecider`; `InjectionState` only holds immutable data.
 - Only `getSuperclass()`/`getInterfaces()`/`getName()` may be called on `Class` objects (no member reflection).
 
-- [ ] **Step 1: Write the failing tests** — over a snapshot whose key types are JDK types (`java.lang.Runnable`, `java.util.AbstractMap`, `java.io.Serializable`, `java.lang.AutoCloseable` — dotted, as the store map requires): `matchesIsAssignableFromByName()` against a list of JDK classes: `has(of(c).applicable, ord)` equals `Class.forName(type).isAssignableFrom(c)`; `sharesInstancesWithSuperclass()`; `headerFormMatchesDefinedForm()`.
-- [ ] **Step 2: Run** `./gradlew :field-inject:test --tests '*FieldInjectDeciderTest*'` — Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run** on default and `testOn8` — Expected: PASS.
+- [x] **Step 1: Write the failing tests** — over a snapshot whose key types are JDK types (`java.lang.Runnable`, `java.util.AbstractMap`, `java.io.Serializable`, `java.lang.AutoCloseable` — dotted, as the store map requires): `matchesIsAssignableFromByName()` against a list of JDK classes: `has(of(c).applicable, ord)` equals `Class.forName(type).isAssignableFrom(c)`; `sharesInstancesWithSuperclass()`; `headerFormMatchesDefinedForm()`.
+- [x] **Step 2: Run** `./gradlew :field-inject:test --tests '*FieldInjectDeciderTest*'` — Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run** on default and `testOn8` — Expected: PASS.
 - [ ] **Step 5: Commit** — `git commit -m "Add InjectionState applicability for loaded classes"`
 
 ## Increment 3 — field-inject: decisions, transformer, enable wiring
