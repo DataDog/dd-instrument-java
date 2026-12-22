@@ -170,8 +170,9 @@ public final class ClassPreloader {
           parents[i] = loader.loadClass(interfaces[i].replace('/', '.'));
         }
         parent = null;
-        // every parent preloaded: a failure cascade (if any) is over
-        state.clearPreloadFailures();
+        // every parent preloaded, so this class will almost certainly define: stop treating it as
+        // a failed preload (forgetting any earlier would retry it while its own parents still fail)
+        state.forgetPreloadFailure(keyId, className);
         // let the listener decide from the real parents
         payload = current.beforeDefine(loader, header.access, className, superClass, parents);
         complete = true;
@@ -197,7 +198,12 @@ public final class ClassPreloader {
     }
   }
 
-  /** Skips preloading (leaving the context incomplete) if a parent's preload just failed. */
+  /**
+   * Skips preloading (leaving the context incomplete) if a parent's preload failed earlier on this
+   * thread and that parent hasn't been defined since. Optional jars left off the class path make
+   * many classes share a few missing parents, each of which would otherwise be looked up twice per
+   * class (preload, then the JVM's own resolution).
+   */
   private static boolean preloadJustFailed(
       ClassDefinitionContext.State state, int keyId, ClassHeader header) {
     if (header.superName != null && state.preloadFailed(keyId, header.superName)) {

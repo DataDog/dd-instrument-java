@@ -205,6 +205,45 @@ class PreloadOrderingTest {
   }
 
   @Test
+  void missingParentIsRememberedAcrossSuccessfulDefines() throws Exception {
+    Map<String, byte[]> bytecode = new HashMap<>();
+    bytecode.put("sibling/X1", clazz("sibling/X1", "sibling/Absent"));
+    bytecode.put("sibling/Ok", clazz("sibling/Ok", "java/lang/Object"));
+    bytecode.put("sibling/X2", clazz("sibling/X2", "sibling/Absent"));
+    bytecode.put("sibling/Y", clazz("sibling/Y", "sibling/Absent"));
+    Map<String, Integer> lookups = new HashMap<>();
+    MapLoader loader =
+        new MapLoader(bytecode) {
+          @Override
+          protected Class<?> findClass(String name) throws ClassNotFoundException {
+            lookups.merge(name, 1, Integer::sum);
+            return super.findClass(name);
+          }
+        };
+    OrderRecordingTransformer transformer = recordOrder(loader);
+
+    runOnNewThread(
+        () -> {
+          assertThatThrownBy(() -> Class.forName("sibling.X1", false, loader))
+              .isInstanceOf(NoClassDefFoundError.class);
+          Class.forName("sibling.Ok", false, loader);
+          assertThat(transformer.contexts.get("sibling/Ok").complete()).isTrue();
+          assertThatThrownBy(() -> Class.forName("sibling.X2", false, loader))
+              .isInstanceOf(NoClassDefFoundError.class);
+          // many classes often share one missing parent (an optional jar left off the class
+          // path): an unrelated successful define in between must not make X2 preload it again
+          assertThat(lookups.get("sibling.Absent")).isEqualTo(3);
+          assertThat(transformer.contexts.get("sibling/X2").complete()).isFalse();
+
+          // once the parent is defined it is no longer remembered as failed
+          bytecode.put("sibling/Absent", clazz("sibling/Absent", "java/lang/Object"));
+          Class.forName("sibling.Absent", false, loader);
+          Class.forName("sibling.Y", false, loader);
+          assertThat(transformer.contexts.get("sibling/Y").complete()).isTrue();
+        });
+  }
+
+  @Test
   void circularHierarchyDoesNotOverflow() {
     Map<String, byte[]> bytecode = new HashMap<>();
     bytecode.put("circular/A", clazz("circular/A", "circular/B"));

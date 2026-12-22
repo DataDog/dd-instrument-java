@@ -22,7 +22,7 @@ public final class ClassDefinitionContext {
   /** Pending contexts per thread; pushing onto a full stack overwrites the oldest entry. */
   static final int MAX_PENDING = 4;
 
-  /** Maximum parents per thread remembered as just having failed to preload (a power of two). */
+  /** Maximum parents per thread remembered as having failed to preload (a power of two). */
   static final int MAX_FAILED = 8;
 
   private final int loaderKeyId;
@@ -202,7 +202,8 @@ public final class ClassDefinitionContext {
       activeNames[activeDepth] = null;
     }
 
-    // bounded ring of parents whose preload just failed; only used to skip preloading again
+    // bounded ring of parents whose preload failed; only used to skip preloading them again, so a
+    // stale entry just sends a define down the incomplete path
     private final int[] failedKeyIds = new int[MAX_FAILED];
     private final String[] failedNames = new String[MAX_FAILED];
     private int failedNext;
@@ -226,12 +227,12 @@ public final class ClassDefinitionContext {
       }
     }
 
-    void clearPreloadFailures() {
+    void forgetPreloadFailure(int keyId, String internalName) {
       for (int i = 0; i < failedSize; i++) {
-        failedNames[i] = null;
+        if (failedKeyIds[i] == keyId && internalName.equals(failedNames[i])) {
+          failedNames[i] = null; // never matches again; the slot is reused when the ring wraps
+        }
       }
-      failedNext = 0;
-      failedSize = 0;
     }
   }
 }
