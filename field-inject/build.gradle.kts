@@ -33,3 +33,6 @@ tasks.jar {
   // - the inlining means we can safely drop ObjectStoreGlue from the final jar to save space
   excludes.add("datadog/instrument/glue/ObjectStoreGlue.class")
 }
+
+// preloading and the hook can only be enabled once per JVM, so isolate each test class
+tasks.withType<Test>().configureEach { forkEvery = 1 }

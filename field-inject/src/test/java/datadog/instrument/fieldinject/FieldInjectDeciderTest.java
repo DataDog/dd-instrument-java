@@ -4,10 +4,15 @@ import static datadog.instrument.fieldinject.FieldInjectDecider.has;
 import static datadog.instrument.fieldinject.FieldInjectDecider.isEmpty;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import datadog.instrument.classmatch.ClassFile;
+import datadog.instrument.classmatch.ClassHeader;
 import java.io.Closeable;
 import java.io.FileInputStream;
 import java.io.Serializable;
@@ -28,6 +33,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
+import org.objectweb.asm.ClassWriter;
+import org.objectweb.asm.Opcodes;
 
 class FieldInjectDeciderTest {
 
@@ -146,5 +153,117 @@ class FieldInjectDeciderTest {
         decider.applicable("test/NewMap", HashMap.class, new Class<?>[0]));
     assertSame(
         InjectionState.EMPTY.applicable, decider.applicable("test/Nothing", null, new Class<?>[0]));
+  }
+
+  static ClassHeader header(int access, String name, String superName, String... interfaces) {
+    ClassWriter cw = new ClassWriter(0);
+    cw.visit(Opcodes.V1_8, access, name, null, superName, interfaces);
+    cw.visitEnd();
+    return ClassFile.header(cw.toByteArray());
+  }
+
+  static long[] storesFor(InjectableStores stores, String... keyTypes) {
+    long[] keys = new long[1];
+    for (String keyType : keyTypes) {
+      int ordinal = stores.keyTypes().apply(keyType);
+      keys[ordinal >>> 6] |= 1L << ordinal;
+    }
+    return stores.storesForKeys(keys);
+  }
+
+  @Test
+  void bootLoaderEligibilityFollowsFlag() {
+    InjectableStores stores = stores();
+    FieldInjectDecider ineligible = new FieldInjectDecider(stores, name -> false, false, KEY_CLASS);
+    FieldInjectDecider eligible = new FieldInjectDecider(stores, name -> false, true, KEY_CLASS);
+    ClassLoader app = FieldInjectDeciderTest.class.getClassLoader();
+    Class<?>[] runnable = {Runnable.class};
+
+    assertTrue(
+        isEmpty(ineligible.decide(null, Opcodes.ACC_PUBLIC, "test/Boot", Object.class, runnable)));
+    assertFalse(
+        isEmpty(eligible.decide(null, Opcodes.ACC_PUBLIC, "test/Boot", Object.class, runnable)));
+    assertFalse(
+        isEmpty(ineligible.decide(app, Opcodes.ACC_PUBLIC, "test/App", Object.class, runnable)));
+
+    ClassHeader header =
+        header(Opcodes.ACC_PUBLIC, "test/Boot", "java/lang/Object", "java/lang/Runnable");
+    assertNull(ineligible.decideIncomplete(null, header));
+    assertNotNull(eligible.decideIncomplete(null, header));
+    assertNotNull(ineligible.decideIncomplete(app, header));
+  }
+
+  @Test
+  void interfacesAndIgnoredNamesNeverDecide() {
+    InjectableStores stores = stores();
+    FieldInjectDecider decider =
+        new FieldInjectDecider(stores, name -> name.startsWith("test/ignored/"), true, KEY_CLASS);
+    ClassLoader app = FieldInjectDeciderTest.class.getClassLoader();
+    Class<?>[] runnable = {Runnable.class};
+    int iface = Opcodes.ACC_PUBLIC | Opcodes.ACC_INTERFACE | Opcodes.ACC_ABSTRACT;
+
+    assertTrue(isEmpty(decider.decide(app, iface, "test/Iface", null, runnable)));
+    assertNull(decider.decision(app, iface, "test/Iface", null, runnable));
+    assertNull(
+        decider.decideIncomplete(
+            app, header(iface, "test/Iface", "java/lang/Object", "java/lang/Runnable")));
+
+    assertTrue(
+        isEmpty(decider.decide(app, Opcodes.ACC_PUBLIC, "test/ignored/X", Object.class, runnable)));
+    assertNull(
+        decider.decideIncomplete(
+            app,
+            header(
+                Opcodes.ACC_PUBLIC, "test/ignored/X", "java/lang/Object", "java/lang/Runnable")));
+  }
+
+  @Test
+  void definedDecisionSubtractsSuperclassCoverage() {
+    InjectableStores stores = stores();
+    FieldInjectDecider decider = decider(stores);
+    ClassLoader app = FieldInjectDeciderTest.class.getClassLoader();
+
+    InjectDecision decision =
+        decider.decision(app, Opcodes.ACC_PUBLIC, "test/Task", Thread.class, new Class<?>[0]);
+    assertNotNull(decision);
+    assertArrayEquals(storesFor(stores, "java.lang.Runnable"), decision.declared);
+    assertFalse(decision.detached);
+    assertFalse(decision.delegateToSuper, "Thread was never injected");
+    assertFalse(decision.serializable);
+
+    assertNull(
+        decider.decision(app, Opcodes.ACC_PUBLIC, "test/Plain", Object.class, new Class<?>[0]));
+  }
+
+  @Test
+  void incompleteDecisionReadsParentClassFiles() {
+    InjectableStores stores = stores();
+    FieldInjectDecider decider = decider(stores);
+    ClassLoader app = FieldInjectDeciderTest.class.getClassLoader();
+
+    InjectDecision map =
+        decider.decideIncomplete(
+            app, header(Opcodes.ACC_PUBLIC, "test/Map", "java/util/HashMap", "java/lang/Runnable"));
+    assertNotNull(map);
+    assertArrayEquals(
+        storesFor(stores, "java.util.AbstractMap", "java.io.Serializable", "java.lang.Runnable"),
+        map.declared);
+    assertTrue(map.detached);
+    assertFalse(map.delegateToSuper);
+    assertTrue(map.serializable);
+
+    InjectDecision thread =
+        decider.decideIncomplete(app, header(Opcodes.ACC_PUBLIC, "test/Task", "java/lang/Thread"));
+    assertNotNull(thread);
+    assertArrayEquals(storesFor(stores, "java.lang.Runnable"), thread.declared);
+    assertFalse(thread.serializable);
+
+    // an unreadable parent adds no key types, but makes serializability unknown
+    InjectDecision unknown =
+        decider.decideIncomplete(
+            app, header(Opcodes.ACC_PUBLIC, "test/Orphan", "test/Missing", "java/lang/Runnable"));
+    assertNotNull(unknown);
+    assertArrayEquals(storesFor(stores, "java.lang.Runnable"), unknown.declared);
+    assertTrue(unknown.serializable);
   }
 }

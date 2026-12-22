@@ -32,6 +32,46 @@ class ObjectStoreGlueGeneratorTest {
     verifyAll(ObjectStoreGlueGenerator.generateLocalKey());
   }
 
+  @TableTest({
+    "bootstrap | keyName                                     | detachedName                                        ",
+    "false     | datadog/instrument/fieldinject/KeyWithValue | datadog/instrument/fieldinject/KeyWithValue$Detached",
+    "true      | java/lang/$Datadog$KeyWithValue             | java/lang/$Datadog$KeyWithValue$Detached            "
+  })
+  void detachedMarkerExtendsKey(boolean bootstrap, String keyName, String detachedName) {
+    byte[] bytecode =
+        bootstrap
+            ? Glue.unpackBytecode(ObjectStoreGlue.KEY_DETACHED)
+            : ObjectStoreGlueGenerator.generateLocalDetachedKey();
+    ClassReader cr = new ClassReader(bytecode);
+    assertThat(cr.getClassName()).isEqualTo(detachedName);
+    assertThat(cr.getInterfaces()).containsExactly(keyName);
+    assertThat(cr.getAccess() & Opcodes.ACC_INTERFACE).isNotZero();
+    List<String> members = new ArrayList<>();
+    cr.accept(
+        new ClassVisitor(ASM9) {
+          @Override
+          public MethodVisitor visitMethod(
+              int access, String name, String descriptor, String signature, String[] exceptions) {
+            members.add(name);
+            return null;
+          }
+
+          @Override
+          public org.objectweb.asm.FieldVisitor visitField(
+              int access, String name, String descriptor, String signature, Object value) {
+            members.add(name);
+            return null;
+          }
+        },
+        0);
+    assertThat(members).isEmpty();
+    if (bootstrap) {
+      assertThat(ObjectStoreGlue.KEY_DETACHED_ID).isEqualTo(detachedName.replace('/', '.'));
+    } else {
+      verifyStructure(bytecode);
+    }
+  }
+
   @Test
   void localDispatchVerifies() {
     verifyAll(ObjectStoreGlueGenerator.generateLocalDispatch());
@@ -147,7 +187,8 @@ class ObjectStoreGlueGeneratorTest {
 
     assertThat(relocatedBytecode)
         .extracting(bytecode -> new ClassReader(bytecode).getClassName().replace('/', '.'))
-        .containsExactly(ObjectStoreGlue.KEY_ID, ObjectStoreGlue.DISPATCH_ID);
+        .containsExactly(
+            ObjectStoreGlue.KEY_ID, ObjectStoreGlue.KEY_DETACHED_ID, ObjectStoreGlue.DISPATCH_ID);
 
     // the relocated classes reference each other by their new java.lang names, which can't be
     // loaded via a normal class loader (the JVM forbids defining classes into java.* packages
@@ -184,7 +225,9 @@ class ObjectStoreGlueGeneratorTest {
   /** Unpacks the relocated bytecode from the build-time generated {@code ObjectStoreGlue}. */
   private static List<byte[]> relocatedBytecode() {
     return asList(
-        Glue.unpackBytecode(ObjectStoreGlue.KEY), Glue.unpackBytecode(ObjectStoreGlue.DISPATCH));
+        Glue.unpackBytecode(ObjectStoreGlue.KEY),
+        Glue.unpackBytecode(ObjectStoreGlue.KEY_DETACHED),
+        Glue.unpackBytecode(ObjectStoreGlue.DISPATCH));
   }
 
   /** Performs structural checks without resolving referenced types */
