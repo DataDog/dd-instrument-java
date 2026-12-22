@@ -1,9 +1,9 @@
 [versions]
 asm = "9.11.1"
 byte-buddy = "1.18.17"
-junit-jupiter = "5.14.4"
-junit-platform = "1.14.4"
-tabletest = "1.2.2"
+junit-jupiter = "5.14.5"
+junit-platform = "1.14.5"
+tabletest = "1.2.3"
 assertj = "3.27.7"
 spotless = "8.11.0"
 spotbugs = "6.5.13"
