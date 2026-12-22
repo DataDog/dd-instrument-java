@@ -22,6 +22,9 @@ public final class ClassDefinitionContext {
   /** Pending contexts per thread; pushing onto a full stack overwrites the oldest entry. */
   static final int MAX_PENDING = 4;
 
+  /** Maximum parents per thread remembered as just having failed to preload (a power of two). */
+  static final int MAX_FAILED = 8;
+
   private final int loaderKeyId;
   private final String className;
   @Nullable private final String superName;
@@ -197,6 +200,38 @@ public final class ClassDefinitionContext {
       activeDepth--;
       activeLoaders[activeDepth] = null;
       activeNames[activeDepth] = null;
+    }
+
+    // bounded ring of parents whose preload just failed; only used to skip preloading again
+    private final int[] failedKeyIds = new int[MAX_FAILED];
+    private final String[] failedNames = new String[MAX_FAILED];
+    private int failedNext;
+    private int failedSize;
+
+    boolean preloadFailed(int keyId, String internalName) {
+      for (int i = 0; i < failedSize; i++) {
+        if (failedKeyIds[i] == keyId && internalName.equals(failedNames[i])) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    void markPreloadFailed(int keyId, String internalName) {
+      failedKeyIds[failedNext] = keyId;
+      failedNames[failedNext] = internalName;
+      failedNext = (failedNext + 1) & (MAX_FAILED - 1);
+      if (failedSize < MAX_FAILED) {
+        failedSize++;
+      }
+    }
+
+    void clearPreloadFailures() {
+      for (int i = 0; i < failedSize; i++) {
+        failedNames[i] = null;
+      }
+      failedNext = 0;
+      failedSize = 0;
     }
   }
 }

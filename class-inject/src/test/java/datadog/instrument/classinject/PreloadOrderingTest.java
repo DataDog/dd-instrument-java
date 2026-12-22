@@ -172,6 +172,39 @@ class PreloadOrderingTest {
   }
 
   @Test
+  void missingAncestorIsNotRetriedPerLevel() throws Exception {
+    Map<String, byte[]> bytecode = new HashMap<>();
+    bytecode.put("deep/C", clazz("deep/C", "deep/Absent"));
+    bytecode.put("deep/D", clazz("deep/D", "deep/C"));
+    bytecode.put("deep/E", clazz("deep/E", "deep/D"));
+    Map<String, Integer> lookups = new HashMap<>();
+    MapLoader loader =
+        new MapLoader(bytecode) {
+          @Override
+          protected Class<?> findClass(String name) throws ClassNotFoundException {
+            lookups.merge(name, 1, Integer::sum);
+            return super.findClass(name);
+          }
+        };
+
+    runOnNewThread(
+        () -> {
+          assertThatThrownBy(() -> Class.forName("deep.E", false, loader))
+              .isInstanceOf(NoClassDefFoundError.class);
+          // without the agent each is looked up once; a failed preload must not double that per
+          // level (2^k lookups of the missing class for a class k levels above it)
+          assertThat(lookups.get("deep.Absent")).isLessThanOrEqualTo(4);
+          assertThat(lookups.get("deep.C")).isLessThanOrEqualTo(3);
+          assertThat(lookups.get("deep.D")).isLessThanOrEqualTo(2);
+
+          // a failed preload is never a definitive negative
+          bytecode.put("deep/Absent", clazz("deep/Absent", "java/lang/Object"));
+          assertThat(Class.forName("deep.E", false, loader).getSuperclass().getName())
+              .isEqualTo("deep.D");
+        });
+  }
+
+  @Test
   void circularHierarchyDoesNotOverflow() {
     Map<String, byte[]> bytecode = new HashMap<>();
     bytecode.put("circular/A", clazz("circular/A", "circular/B"));

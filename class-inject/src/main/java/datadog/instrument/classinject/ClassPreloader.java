@@ -138,8 +138,10 @@ public final class ClassPreloader {
       return; // malformed: let the JVM report it
     }
     ClassDefinitionContext.State state;
+    int keyId;
     try {
       state = ClassDefinitionContext.STATE.get();
+      keyId = ClassLoaderIndex.getClassLoaderKeyId(loader);
     } catch (Throwable ignore) {
       return;
     }
@@ -149,27 +151,38 @@ public final class ClassPreloader {
     Object payload = null;
     boolean complete = false;
     boolean entered = false;
+    String parent = null;
     try {
       // a class already in progress on this thread is part of a cycle: don't preload again
       entered = state.enter(loader, className);
-      if (entered && !className.equals(superName)) {
+      if (entered && !className.equals(superName) && !preloadJustFailed(state, keyId, header)) {
         Class<?> superClass = null;
         if (JAVA_LANG_OBJECT.equals(superName)) {
           superClass = Object.class;
         } else if (superName != null) {
+          parent = superName;
           superClass = loader.loadClass(superName.replace('/', '.'));
         }
         Class<?>[] parents =
             interfaces.length == 0 ? NO_INTERFACES : new Class<?>[interfaces.length];
         for (int i = 0; i < interfaces.length; i++) {
+          parent = interfaces[i];
           parents[i] = loader.loadClass(interfaces[i].replace('/', '.'));
         }
-        // every parent preloaded: let the listener decide from the real parents
+        parent = null;
+        // every parent preloaded: a failure cascade (if any) is over
+        state.clearPreloadFailures();
+        // let the listener decide from the real parents
         payload = current.beforeDefine(loader, header.access, className, superClass, parents);
         complete = true;
       }
     } catch (Throwable ignore) {
       payload = null; // failed preload or listener; never cached as a definitive negative
+      if (parent != null) {
+        // the JVM will retry this parent when it resolves the class itself; without this memo
+        // each level above a missing class would double the work (2^k lookups at depth k)
+        state.markPreloadFailed(keyId, parent);
+      }
     } finally {
       if (entered) {
         state.exit();
@@ -178,16 +191,24 @@ public final class ClassPreloader {
     try {
       // push after the preloads, so nested defines during preloading can't clobber it
       state.push(
-          new ClassDefinitionContext(
-              ClassLoaderIndex.getClassLoaderKeyId(loader),
-              className,
-              superName,
-              interfaces,
-              payload,
-              complete));
+          new ClassDefinitionContext(keyId, className, superName, interfaces, payload, complete));
     } catch (Throwable ignore) {
       // never block or fail a class definition
     }
+  }
+
+  /** Skips preloading (leaving the context incomplete) if a parent's preload just failed. */
+  private static boolean preloadJustFailed(
+      ClassDefinitionContext.State state, int keyId, ClassHeader header) {
+    if (header.superName != null && state.preloadFailed(keyId, header.superName)) {
+      return true;
+    }
+    for (String iface : header.interfaces) {
+      if (state.preloadFailed(keyId, iface)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private static boolean hasMagic(byte[] bytes, int offset) {
