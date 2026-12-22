@@ -72,6 +72,22 @@ class FieldInjectorTest {
     assertThatThrownBy(() -> bootClass(name)).isInstanceOf(ClassNotFoundException.class);
   }
 
+  @TableTest({
+    "bootstrap",
+    "false    ",
+    "true     "
+  })
+  void oneArgumentOverloadLeavesFieldInjectionOff(boolean bootstrap) throws Exception {
+    try (Library library = new Library(bootstrap)) {
+      library.enable();
+      // only the ObjectStore redirect: no field-inject transformer, no ClassLoader patch
+      assertThat(library.transformers)
+          .extracting(transformer -> transformer.getClass().getSimpleName())
+          .contains("DispatchTransformer")
+          .doesNotContain("FieldInjectTransformer", "DefineClassTransformer");
+    }
+  }
+
   @Test
   void bootstrapDispatchPreservesExistingValues() throws Exception {
     Class<?> storeClass = bootStore.getClass();
