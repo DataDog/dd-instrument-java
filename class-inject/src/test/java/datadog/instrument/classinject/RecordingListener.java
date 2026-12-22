@@ -2,12 +2,13 @@ package datadog.instrument.classinject;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.Queue;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import javax.annotation.Nullable;
 
 final class RecordingListener implements ClassDefinitionListener {
   static final RecordingListener INSTANCE = new RecordingListener();
-  private final List<Record> records = new CopyOnWriteArrayList<>();
+  private final Queue<Record> records = new ConcurrentLinkedQueue<>();
   private volatile ClassDefinitionListener behavior;
 
   void reset() {

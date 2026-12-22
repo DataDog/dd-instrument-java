@@ -139,7 +139,7 @@ Validation note: the bridge test uses a null buffer to exercise a failure before
 - [x] **Step 2: Run** `./gradlew :class-inject:test --tests '*PreloadOrderingTest*'` — Expected: FAIL.
 - [x] **Step 3: Implement** `ClassPreloader.beforeDefine`, `ClassDefinitionContext` and `ClassDefinitionListener`.
 - [x] **Step 4: Run** on default, `testOn8`, `testOn11`, `testOn25`, plus `./gradlew :class-inject:otherAgentTest` (the only task that runs `defineNestedInOtherAgentTransformer()`) — Expected: PASS.
-- [ ] **Step 5: Commit** — `git commit -m "Preload superclass and interfaces before definition"`
+- [x] **Step 5: Commit** — `git commit -m "Preload superclass and interfaces before definition"`
 
 ### Task 4: Corpus ordering check (17+)
 
@@ -149,8 +149,8 @@ Validation note: the bridge test uses a null buffer to exercise a failure before
 
 **Interfaces:** Consumes Tasks 2–3.
 
-- [ ] **Step 1: Write the test** — own JVM; `@BeforeAll` calls `PreloadTestSupport.enable()` (Task 2) and registers `OrderRecordingTransformer` (Task 3 test support), filtered to the corpus loader. `everyCorpusClassTransformedAfterItsParents()`: `assumeTrue(JVM.atLeastJava(17))`; load all `.class` entries (excluding `META-INF/`, `module-info`, `package-info`) in shuffled order (seed 42) through a fresh `URLClassLoader` with the platform loader as parent; for classes that load, assert zero inversions (superclass in the corpus not yet transformed when the child is transformed) and that every loaded class was transformed.
-- [ ] **Step 2: Run** `./gradlew :class-inject:test --tests '*CorpusOrderingTest*'` — Expected: PASS (it exercises Tasks 2–3; if it fails, fix the observer, not the test).
+- [x] **Step 1: Write the test** — own JVM; `@BeforeAll` calls `PreloadTestSupport.enable()` (Task 2) and registers `OrderRecordingTransformer` (Task 3 test support), filtered to the corpus loader. `everyCorpusClassTransformedAfterItsParents()`: `assumeTrue(JVM.atLeastJava(17))`; load all `.class` entries (excluding `META-INF/`, `module-info`, `package-info`) in shuffled order (seed 42) through a fresh `URLClassLoader` with the platform loader as parent; for classes that load, assert zero inversions (superclass in the corpus not yet transformed when the child is transformed) and that every loaded class was transformed.
+- [x] **Step 2: Run** `./gradlew :class-inject:test --tests '*CorpusOrderingTest*'` — Expected: PASS (it exercises Tasks 2–3; if it fails, fix the observer, not the test).
 - [ ] **Step 3: Commit** — `git commit -m "Check preload ordering over the Spring corpus"`
 
 ## Increment 2 — field-inject: registry and applicability

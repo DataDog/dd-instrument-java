@@ -2,6 +2,7 @@ plugins {
   id("java-multiversion")
   id("instrument-glue")
   id("instrument-testing")
+  id("instrument-preload-corpus")
 }
 
 dependencies {
