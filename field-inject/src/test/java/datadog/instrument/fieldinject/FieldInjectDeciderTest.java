@@ -1,7 +1,9 @@
 package datadog.instrument.fieldinject;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.objectweb.asm.Opcodes.*;
 
+import datadog.instrument.classmatch.ClassFile;
 import java.io.ByteArrayInputStream;
 import java.util.AbstractMap;
 import java.util.ArrayList;
@@ -11,6 +13,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class FieldInjectDeciderTest {
@@ -98,6 +101,68 @@ class FieldInjectDeciderTest {
     assertThat(FieldInjectDecider.has(combined, 0)).isTrue();
     assertThat(FieldInjectDecider.has(combined, 65)).isTrue();
     assertThat(decider.applicable("unknown/Child", Parent.class, new Class<?>[0])).isSameAs(parent);
+  }
+
+  @Test
+  void bootEligibilityIsConsistentOnBothPaths() {
+    byte[] bytes = HierarchyFixtures.type("java/lang/Runnable", ACC_PUBLIC, "java/lang/Object");
+    for (boolean eligible : new boolean[] {false, true}) {
+      FieldInjectDecider decider =
+          new FieldInjectDecider(stores(), n -> false, eligible, LOCAL_KEY);
+      assertThat(
+              !FieldInjectDecider.isEmpty(
+                  decider.decide(
+                      null, ACC_PUBLIC, "java/lang/Runnable", Object.class, new Class<?>[0])))
+          .isEqualTo(eligible);
+      assertThat(decider.decideIncomplete(null, ClassFile.header(bytes)) != null)
+          .isEqualTo(eligible);
+    }
+  }
+
+  @Test
+  void unreadableParentPreservesUidWithoutGrantingSerializableStore() {
+    Map<String, Set<String>> input = new LinkedHashMap<>();
+    input.put("java.lang.Runnable", Collections.singleton("value.Run"));
+    input.put("java.io.Serializable", Collections.singleton("value.Serial"));
+    FieldInjectDecider decider =
+        new FieldInjectDecider(InjectableStores.snapshot(input), n -> false, false, LOCAL_KEY);
+    HierarchyFixtures.Loader loader = HierarchyFixtures.loader(Collections.emptyMap());
+    byte[] bytes =
+        HierarchyFixtures.type("missing/Child", ACC_PUBLIC, "missing/Parent", "java/lang/Runnable");
+    InjectDecision result = decider.decideIncomplete(loader, ClassFile.header(bytes));
+    assertThat(result.declared).containsExactly(1);
+    assertThat(result.serializable).isTrue();
+    assertThat(result.detached).isTrue();
+    assertThat(result.delegateToSuper).isFalse();
+    decider.decideIncomplete(loader, ClassFile.header(bytes));
+    assertThat(loader.resourceReads.get("missing/Parent.class")).isEqualTo(1);
+  }
+
+  @Test
+  void ignorePredicateIsOnlyConsultedForApplicableKeys() {
+    AtomicInteger calls = new AtomicInteger();
+    FieldInjectDecider decider =
+        new FieldInjectDecider(
+            stores(),
+            n -> {
+              calls.incrementAndGet();
+              return true;
+            },
+            false,
+            LOCAL_KEY);
+    ClassLoader loader = getClass().getClassLoader();
+    assertThat(decider.decide(loader, ACC_PUBLIC, "unmatched/Plain", Object.class, new Class<?>[0]))
+        .isEmpty();
+    assertThat(calls.get()).isZero();
+    assertThat(
+            decider.decide(
+                loader,
+                ACC_PUBLIC,
+                "ignored/Matched",
+                Object.class,
+                new Class<?>[] {Runnable.class}))
+        .isEmpty();
+    assertThat(calls.get()).isEqualTo(1);
   }
 
   static class Plain {}

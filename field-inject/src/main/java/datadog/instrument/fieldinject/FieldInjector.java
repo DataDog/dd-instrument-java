@@ -72,6 +72,7 @@ public final class FieldInjector {
   private static Map<String, byte[]> objectStoreBytecode() {
     Map<String, byte[]> bytecode = new LinkedHashMap<>();
     addGlue(bytecode, KEY_ID, KEY);
+    addGlue(bytecode, DETACHED_KEY_ID, DETACHED_KEY);
     addGlue(bytecode, DISPATCH_ID, DISPATCH);
     return bytecode;
   }

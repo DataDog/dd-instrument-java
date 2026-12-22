@@ -126,12 +126,14 @@ final class ObjectStoreGlueGenerator {
     Path fieldInjectPackage = resourcePath.resolveSibling("fieldinject");
     Files.createDirectories(fieldInjectPackage);
     writeClassResource(fieldInjectPackage, KEY_CLASS, generateLocalKey());
+    writeClassResource(fieldInjectPackage, KEY_CLASS + "$Detached", generateLocalDetachedKey());
     writeClassResource(fieldInjectPackage, DISPATCH_CLASS, generateLocalDispatch());
 
     // generate bootstrap dispatch glue that binds fallback calls via invokedynamic
     List<String> lines = new ArrayList<>();
     classHeader(lines, "ObjectStoreGlue");
     packGlue(lines, "KEY", BOOT_KEY_CLASS, generateBootKey());
+    packGlue(lines, "DETACHED_KEY", BOOT_KEY_CLASS + "$Detached", generateBootDetachedKey());
     packGlue(lines, "DISPATCH", BOOT_DISPATCH_CLASS, generateBootDispatch());
     lines.add("}");
     Files.write(objectStoreGlue, lines, StandardCharsets.UTF_8);
@@ -140,6 +142,7 @@ final class ObjectStoreGlueGenerator {
   private static Remapper bootRemapper() {
     Map<String, String> renames = new HashMap<>();
     renames.put(KEY_CLASS, BOOT_KEY_CLASS);
+    renames.put(KEY_CLASS + "$Detached", BOOT_KEY_CLASS + "$Detached");
     renames.put(DISPATCH_CLASS, BOOT_DISPATCH_CLASS);
     return new SimpleRemapper(ASM9, renames);
   }
@@ -172,6 +175,31 @@ final class ObjectStoreGlueGenerator {
         .visitEnd();
     cv.visitMethod(ACC_PUBLIC | ACC_ABSTRACT, PUT_ACCESSOR, PUT_ACCESSOR_DESCRIPTOR, null, null)
         .visitEnd();
+  }
+
+  static byte[] generateLocalDetachedKey() {
+    ClassWriter cw = new ClassWriter(0);
+    emitDetachedKey(cw);
+    cw.visitEnd();
+    return cw.toByteArray();
+  }
+
+  private static byte[] generateBootDetachedKey() {
+    ClassWriter cw = new ClassWriter(0);
+    ClassVisitor cv = new ClassRemapper(cw, bootRemapper());
+    emitDetachedKey(cv);
+    cv.visitEnd();
+    return cw.toByteArray();
+  }
+
+  private static void emitDetachedKey(ClassVisitor cv) {
+    cv.visit(
+        V1_8,
+        ACC_PUBLIC | ACC_INTERFACE | ACC_ABSTRACT | ACC_SYNTHETIC,
+        KEY_CLASS + "$Detached",
+        null,
+        OBJECT_CLASS,
+        new String[] {KEY_CLASS});
   }
 
   /** Generates bytecode for {@code ObjectStoreDispatch}. */

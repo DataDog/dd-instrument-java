@@ -20,6 +20,7 @@ dependencies {
 }
 
 val benchmarkAgent = configurations["testAgent"]
+tasks.withType<Test>().configureEach { forkEvery = 1 }
 tasks.jmh {
   dependsOn(benchmarkAgent)
   jvmArgsPrepend.add(benchmarkAgent.elements.map { "-javaagent:${it.single().asFile.absolutePath}" })

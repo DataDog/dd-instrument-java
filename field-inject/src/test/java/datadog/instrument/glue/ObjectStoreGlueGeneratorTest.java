@@ -147,7 +147,8 @@ class ObjectStoreGlueGeneratorTest {
 
     assertThat(relocatedBytecode)
         .extracting(bytecode -> new ClassReader(bytecode).getClassName().replace('/', '.'))
-        .containsExactly(ObjectStoreGlue.KEY_ID, ObjectStoreGlue.DISPATCH_ID);
+        .containsExactly(
+            ObjectStoreGlue.KEY_ID, ObjectStoreGlue.DETACHED_KEY_ID, ObjectStoreGlue.DISPATCH_ID);
 
     // the relocated classes reference each other by their new java.lang names, which can't be
     // loaded via a normal class loader (the JVM forbids defining classes into java.* packages
@@ -184,7 +185,28 @@ class ObjectStoreGlueGeneratorTest {
   /** Unpacks the relocated bytecode from the build-time generated {@code ObjectStoreGlue}. */
   private static List<byte[]> relocatedBytecode() {
     return asList(
-        Glue.unpackBytecode(ObjectStoreGlue.KEY), Glue.unpackBytecode(ObjectStoreGlue.DISPATCH));
+        Glue.unpackBytecode(ObjectStoreGlue.KEY),
+        Glue.unpackBytecode(ObjectStoreGlue.DETACHED_KEY),
+        Glue.unpackBytecode(ObjectStoreGlue.DISPATCH));
+  }
+
+  @Test
+  void detachedMarkersExtendTheMatchingKeyWithoutMembers() {
+    for (byte[] bytes :
+        asList(
+            ObjectStoreGlueGenerator.generateLocalDetachedKey(),
+            Glue.unpackBytecode(ObjectStoreGlue.DETACHED_KEY))) {
+      ClassReader reader = new ClassReader(bytes);
+      String name = reader.getClassName();
+      assertThat(name).endsWith("KeyWithValue$Detached");
+      assertThat(reader.getInterfaces())
+          .containsExactly(name.substring(0, name.length() - "$Detached".length()));
+      org.objectweb.asm.tree.ClassNode node = new org.objectweb.asm.tree.ClassNode();
+      reader.accept(node, 0);
+      assertThat(node.fields).isEmpty();
+      assertThat(node.methods).isEmpty();
+      verifyStructure(bytes);
+    }
   }
 
   /** Performs structural checks without resolving referenced types */
