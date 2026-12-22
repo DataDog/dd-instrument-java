@@ -318,3 +318,23 @@ Benchmark status: accessor-shape and volatile-field harnesses are implemented. T
 - [x] **Step 3: Implement.**
 - [x] **Step 4: Run** on default and `testOn8` — Expected: PASS.
 - [x] **Step 5: Commit** — `git commit -m "Preserve default serialVersionUID when injecting fields"`
+
+
+## Delivery validation (2026-12-22)
+
+The implementation stages are complete. Timed measurements in Task 9, Step 1b remain paused until
+an explicit user go-ahead; benchmark code is implemented and its 144 accessor configurations pass
+functional validation without timing loops.
+
+- `./gradlew --no-configuration-cache :field-inject:check :class-inject:check :field-inject:jar`
+  passed on the configured Java 8, 11, 17, 21 and 25 toolchains: 158 field-inject tests and 39
+  class-inject tests per JVM (with version-specific skips), plus the separate-agent test.
+- The corpus has 10,040 loaded classes, zero parent-order inversions and zero decision-oracle
+  mismatches; 527 classes received fields with the oracle test's preloaded JDK parents.
+- `./gradlew --no-configuration-cache :spotlessApply :check :javadoc` passed. The root check now
+  exercises the shaded distributable on all five JVMs, verifying actual field access, UID preservation,
+  retransformation and redefinition with no unshaded project modules on the classpath.
+
+Aggregate packaging exposed the shader's unconditional frame computation: the build plugin could not
+resolve project hierarchy types such as `ClassHeader`. The delivery fix preserves and relocates existing
+frames for Java 8+ inputs, and computes frames only when upgrading older bytecode to Java 8.

@@ -68,13 +68,19 @@ class ShadeClass(reader: Reader) : FilterReader(shade(reader)) {
           }
         }
       }
-      // compute stack-maps before relocation, while class names can still be resolved
-      val withFrames = ClassWriter(ClassWriter.COMPUTE_FRAMES)
       val cr = ClassReader(reader.readText().toByteArray(StandardCharsets.ISO_8859_1))
-      cr.accept(ToJava8(withFrames), ClassReader.SKIP_FRAMES)
+      // Java 8+ inputs already have valid frames. Preserve and relocate them without loading
+      // application types, which are not on the build plugin's classpath.
+      val framed = if (cr.readUnsignedShort(6) < Opcodes.V1_8) {
+        val withFrames = ClassWriter(ClassWriter.COMPUTE_FRAMES)
+        cr.accept(ToJava8(withFrames), ClassReader.SKIP_FRAMES)
+        ClassReader(withFrames.toByteArray())
+      } else {
+        cr
+      }
       // rebuild the constant-pool and relocate class names, including stack-map types
       val cw = ClassWriter(0)
-      ClassReader(withFrames.toByteArray()).accept(ClassRemapper(cw, remapper), 0)
+      framed.accept(ClassRemapper(cw, remapper), 0)
       return StringReader(String(cw.toByteArray(), StandardCharsets.ISO_8859_1))
     }
   }

@@ -16,6 +16,15 @@ spotlessPredeclare {
   }
 }
 
+spotless {
+  java {
+    target("src/shadedTest/**/*.java")
+    importOrder()
+    removeUnusedImports()
+    googleJavaFormat()
+  }
+}
+
 scmVersion {
   versionCreator("simple")
 }
@@ -59,6 +68,31 @@ tasks.jar {
   from(embed.map { zipTree(it) })
   // drop this file when embedding asm
   exclude("module-info.class")
+}
+
+// Exercise the distributable jar without the unshaded project modules on the classpath.
+val shadedTestAgent = configurations.create("shadedTestAgent") { isTransitive = false }
+dependencies { shadedTestAgent(project(":testing")) }
+val shadedTestSources = sourceSets.create("shadedTest") {
+  compileClasspath = files(tasks.jar, shadedTestAgent)
+  runtimeClasspath = output + compileClasspath
+}
+tasks.named<JavaCompile>(shadedTestSources.compileJavaTaskName) {
+  options.release = 8
+  javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(17) }
+}
+for (javaVersion in listOf(8, 11, 17, 21, 25)) {
+  val taskName = if (javaVersion == 17) "shadedJarTest" else "shadedJarTestOn$javaVersion"
+  val shadedJarTest = tasks.register<JavaExec>(taskName) {
+    dependsOn(tasks.jar, shadedTestAgent)
+    classpath = shadedTestSources.runtimeClasspath
+    mainClass = "datadog.instrument.ShadedFieldInjectionTest"
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(javaVersion) }
+    jvmArgumentProviders.add(CommandLineArgumentProvider {
+      listOf("-javaagent:${shadedTestAgent.singleFile.absolutePath}")
+    })
+  }
+  tasks.check { dependsOn(shadedJarTest) }
 }
 fun allSources(): List<SourceDirectorySet> {
   return subprojects.filter { it.name != "testing" }.map { it.sourceSets.main.get().allSource }

@@ -55,6 +55,6 @@ For field visibility cost, use `-p shape=switch -p stores=1 -p types=1 -p path=f
 `-p fallback=weak -p volatileFields=true,false` with normal C2. Plain fields are a measurement
 alternative only; production fields stay volatile.
 
-Timing runs for this implementation are deferred: the user noted that other benchmarks may be running
-on the machine. The short corpus runs used to validate this harness are not performance evidence.
+Timing runs for this implementation stay paused until the user gives an explicit go-ahead, because
+other benchmarks may be running on the machine. The short corpus runs used to validate this harness are not performance evidence.
 Production retains `lookupswitch` pending measurements on an otherwise idle machine.
