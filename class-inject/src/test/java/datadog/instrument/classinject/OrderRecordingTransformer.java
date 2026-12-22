@@ -39,18 +39,21 @@ final class OrderRecordingTransformer implements ClassFileTransformer {
     return null;
   }
 
-  /** Asserts each class was transformed exactly once, after its in-family parents. */
+  /** Asserts each loaded class was transformed exactly once, after its parents. */
   void assertParentsFirst(Map<String, List<String>> parents, Iterable<String> loaded) {
     List<String> seen;
     synchronized (order) {
       seen = new ArrayList<>(order);
     }
+    // failed defines may be retried, so only classes that loaded must be transformed once
     Map<String, Integer> position = new HashMap<>();
+    Map<String, Integer> count = new HashMap<>();
     for (int i = 0; i < seen.size(); i++) {
-      assertThat(position.put(seen.get(i), i)).as("transformed twice: " + seen.get(i)).isNull();
+      position.put(seen.get(i), i);
+      count.merge(seen.get(i), 1, Integer::sum);
     }
     for (String name : loaded) {
-      assertThat(position).as("never transformed").containsKey(name);
+      assertThat(count.get(name)).as("transform count of " + name).isEqualTo(1);
       for (String parent : parents.get(name)) {
         assertThat(position.get(parent))
             .as(parent + " transformed before " + name)
