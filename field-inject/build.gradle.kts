@@ -22,6 +22,9 @@ dependencies {
 
 val benchmarkAgent = configurations["testAgent"]
 tasks.withType<Test>().configureEach { forkEvery = 1 }
+tasks.named<com.github.spotbugs.snom.SpotBugsTask>("spotbugsMain") {
+  excludeFilter.set(layout.projectDirectory.file("config/spotbugs/exclude.xml"))
+}
 tasks.jmh {
   dependsOn(benchmarkAgent)
   jvmArgsPrepend.add(benchmarkAgent.elements.map { "-javaagent:${it.single().asFile.absolutePath}" })

@@ -39,9 +39,10 @@ public final class FieldInjector {
   private FieldInjector() {}
 
   /**
-   * Enables field injection via {@link Instrumentation}.
+   * Enables object-store dispatch with an empty field-injection index.
    *
    * @param inst the instrumentation instance
+   * @see #enableFieldInjection(Instrumentation, Map, Predicate)
    */
   public static void enableFieldInjection(Instrumentation inst) {
     enableFieldInjection(inst, Collections.emptyMap(), name -> false);
@@ -49,8 +50,10 @@ public final class FieldInjector {
 
   /**
    * Enables indexed field injection. The first successful enable wins; later calls are ignored. Key
-   * and value names use {@link Class#getName()} form. The index is snapshotted and never retained.
-   * The caller must ensure injected classes can resolve the selected accessor and dispatch types.
+   * and value names use {@link Class#getName()} form. The caller's map and sets are not retained.
+   * Only indexed pairs can receive fields; other stores use weak storage. Classes loaded before
+   * enable cannot gain fields themselves. The caller must ensure injected classes can resolve the
+   * selected accessor and dispatch types.
    *
    * @param inst instrumentation instance
    * @param stores key type names mapped to their value type names

@@ -40,21 +40,32 @@ final class FieldInjectPatch {
       @Nullable String expectedSuperName,
       @Nullable String[] expectedInterfaces,
       InjectDecision decision) {
-    ClassReader reader = new ClassReader(bytecode);
-    String[] interfaces = reader.getInterfaces();
-    if ((expectedSuperName != null && !expectedSuperName.equals(reader.getSuperName()))
-        || (expectedInterfaces != null && !Arrays.equals(expectedInterfaces, interfaces))) {
-      return null;
-    }
-    for (String iface : interfaces) {
-      if (keyClass.equals(iface) || detachedKeyClass.equals(iface)) {
+    try {
+      ClassReader reader = new ClassReader(bytecode);
+      String[] interfaces = reader.getInterfaces();
+      if ((expectedSuperName != null && !expectedSuperName.equals(reader.getSuperName()))
+          || (expectedInterfaces != null && !Arrays.equals(expectedInterfaces, interfaces))) {
         return null;
       }
+      for (String iface : interfaces) {
+        if (keyClass.equals(iface) || detachedKeyClass.equals(iface)) {
+          return null;
+        }
+      }
+      ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
+      InjectionVisitor injector = new InjectionVisitor(writer, decision);
+      // The outer visitor sees the original interfaces and members. Additions made by the
+      // injector's visitEnd bypass it, so they cannot affect the preserved UID.
+      ClassVisitor input = injector;
+      if (decision.serializable && !"java/lang/Record".equals(reader.getSuperName())) {
+        input = new SerialVersionUIDAdder(injector);
+      }
+      reader.accept(input, 0);
+      return injector.conflict ? null : writer.toByteArray();
+    } catch (Throwable ignore) {
+      // If preserving serialization compatibility fails, discard the entire injection.
+      return null;
     }
-    ClassWriter writer = new ClassWriter(reader, ClassWriter.COMPUTE_MAXS);
-    InjectionVisitor injector = new InjectionVisitor(writer, decision);
-    reader.accept(injector, 0);
-    return injector.conflict ? null : writer.toByteArray();
   }
 
   private final class InjectionVisitor extends ClassVisitor {

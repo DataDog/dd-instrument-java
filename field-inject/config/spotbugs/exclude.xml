@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<FindBugsFilter>
+  <!-- Keep the vendored ASM constructor unchanged: it deliberately rejects subclass calls.
+       This package-private helper is used only within the instrumentation implementation. -->
+  <Match>
+    <Class name="datadog.instrument.fieldinject.SerialVersionUIDAdder"/>
+    <Method name="&lt;init&gt;"/>
+    <Bug pattern="CT_CONSTRUCTOR_THROW"/>
+  </Match>
+</FindBugsFilter>
