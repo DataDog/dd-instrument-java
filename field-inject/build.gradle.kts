@@ -7,9 +7,10 @@ plugins {
 dependencies {
   implementation(libs.asm)
   implementation(project(":class-inject"))
+  implementation(project(":class-match"))
+  implementation(project(":utils"))
 
   testImplementation(sourceSets["glue"].output)
-  testImplementation(project(":utils"))
   testImplementation(libs.asm.commons)
   testImplementation(libs.asm.util)
 
