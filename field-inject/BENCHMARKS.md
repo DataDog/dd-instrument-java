@@ -1,6 +1,7 @@
 # Field injection measurements
 
 Run the corpus harness with `./gradlew --no-configuration-cache :field-inject:preloadBenchmark`.
+Select Java 17 (default), 21 or 25 with `-Ppreload.javaVersion=21`.
 It uses three fresh JVM forks, eight passes per fork, the cleanly-loading corpus shuffled with seed 42,
 a fresh loader per pass, and `-Xms1g -Xmx1g -XX:+UseParallelGC`. Each pass reports define time and
 current-thread allocated bytes. The last loader stays reachable for retained-memory measurements.
@@ -55,6 +56,6 @@ For field visibility cost, use `-p shape=switch -p stores=1 -p types=1 -p path=f
 `-p fallback=weak -p volatileFields=true,false` with normal C2. Plain fields are a measurement
 alternative only; production fields stay volatile.
 
-Timing runs for this implementation stay paused until the user gives an explicit go-ahead, because
-other benchmarks may be running on the machine. The short corpus runs used to validate this harness are not performance evidence.
-Production retains `lookupswitch` pending measurements on an otherwise idle machine.
+The user cleared timed runs on 2026-12-22. Current results are recorded in
+[the measurement report](benchmarks/2026-12-22-results.md). Earlier short harness-validation runs
+are excluded from those results. Production retains `lookupswitch` while accessor measurements run.

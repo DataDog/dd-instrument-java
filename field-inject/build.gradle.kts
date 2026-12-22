@@ -43,6 +43,10 @@ tasks.register<JavaExec>("preloadBenchmark") {
   dependsOn("copyPreloadCorpus", benchmarkAgent)
   mainClass = "datadog.instrument.fieldinject.PreloadHierarchyBenchmark"
   classpath = benchmarkSources.runtimeClasspath
+  javaLauncher = javaToolchains.launcherFor {
+    languageVersion = JavaLanguageVersion.of(
+      providers.gradleProperty("preload.javaVersion").orElse("17").get().toInt())
+  }
   jvmArgs("-Xms1g", "-Xmx1g", "-XX:+UseParallelGC")
   jvmArgumentProviders.add(CommandLineArgumentProvider {
     listOf("-javaagent:${benchmarkAgent.singleFile.absolutePath}")
