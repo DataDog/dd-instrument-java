@@ -23,6 +23,7 @@ import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodHandles.Lookup;
+import java.security.MessageDigest;
 import java.security.ProtectionDomain;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -168,7 +169,14 @@ public final class FieldInjector {
           decider.decision(loader, ACC_PUBLIC, keyType, Object.class, new Class<?>[0]);
       if (decision != null) {
         patch.inject(bytecode, "java/lang/Object", new String[0], decision);
+        // also warm the serialVersionUID path, including its digest
+        patch.inject(
+            bytecode,
+            "java/lang/Object",
+            new String[0],
+            new InjectDecision(decision.declared, false, decision.detached, true));
       }
+      MessageDigest.getInstance("SHA-1");
       ClassHeader header = ClassFile.header(bytecode);
       decision = decider.decideIncomplete(loader, header);
       if (decision != null) {

@@ -100,11 +100,18 @@ final class FieldInjectPatch {
     private int version;
     private String className;
     private String superName;
+    private boolean preserveUid;
     boolean conflict;
+
+    /** Sees the class as received, before our marker and members, to compute its default UID. */
+    @Nullable private final SerialVersionUIDAdder uidAdder;
 
     Injector(ClassVisitor cv, InjectDecision decision) {
       super(ASM9, cv);
       this.decision = decision;
+      // the adder only records what it sees; its own output goes nowhere
+      this.uidAdder =
+          decision.serializable ? new SerialVersionUIDAdder(ASM9, new ClassVisitor(ASM9) {}) : null;
     }
 
     @Override
@@ -118,6 +125,12 @@ final class FieldInjectPatch {
       this.version = version;
       this.className = name;
       this.superName = superName;
+      // enums and records have fixed UIDs (a record without one reports 0L)
+      this.preserveUid =
+          uidAdder != null && (access & ACC_ENUM) == 0 && !"java/lang/Record".equals(superName);
+      if (uidAdder != null) {
+        uidAdder.visit(version, access, name, signature, superName, interfaces);
+      }
       String[] marked = Arrays.copyOf(interfaces, interfaces.length + 1);
       marked[interfaces.length] = decision.detached ? detachedClass : keyClass;
       super.visit(version, access, name, signature, superName, marked);
@@ -129,6 +142,9 @@ final class FieldInjectPatch {
       if (name.startsWith(STORE_FIELD_PREFIX)) {
         conflict = true;
       }
+      if (uidAdder != null) {
+        uidAdder.visitField(access, name, descriptor, signature, value);
+      }
       return super.visitField(access, name, descriptor, signature, value);
     }
 
@@ -138,11 +154,31 @@ final class FieldInjectPatch {
       if (name.equals(GET_ACCESSOR) || name.equals(PUT_ACCESSOR)) {
         conflict = true;
       }
+      if (uidAdder != null) {
+        uidAdder.visitMethod(access, name, descriptor, signature, exceptions);
+      }
       return super.visitMethod(access, name, descriptor, signature, exceptions);
     }
 
     @Override
+    public void visitInnerClass(String name, String outerName, String innerName, int access) {
+      if (uidAdder != null) {
+        uidAdder.visitInnerClass(name, outerName, innerName, access);
+      }
+      super.visitInnerClass(name, outerName, innerName, access);
+    }
+
+    @Override
     public void visitEnd() {
+      if (!conflict && preserveUid && !uidAdder.hasSVUID()) {
+        try {
+          long uid = uidAdder.computeSVUID();
+          super.visitField(ACC_STATIC | ACC_FINAL, "serialVersionUID", "J", null, uid).visitEnd();
+        } catch (Throwable e) {
+          // never change serialization compatibility: leave the class uninjected
+          conflict = true;
+        }
+      }
       if (!conflict) {
         int[] ordinals = declaredOrdinals();
         for (int ordinal : ordinals) {

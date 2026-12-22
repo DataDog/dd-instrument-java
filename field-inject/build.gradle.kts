@@ -65,3 +65,7 @@ tasks.jmh {
   // opt-in selection, e.g. -PjmhIncludes=PreloadCorpusBenchmark
   providers.gradleProperty("jmhIncludes").orNull?.let { includes.add(it) }
 }
+
+spotbugs {
+  excludeFilter.set(file("spotbugs-exclude.xml"))
+}
