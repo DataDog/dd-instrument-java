@@ -37,3 +37,24 @@ Use a profiler if finer attribution of glue injection, retransformation, or warm
 For a quick harness check, use `-Ppreload.forks=1 -Ppreload.passes=1`. For comparisons, retain the
 default forks/passes and compare medians on an otherwise idle machine. The benchmark never runs as
 part of `check` and adds no measurement flags or counters to production classes.
+
+## Accessor shape and volatile fields
+
+Build `./gradlew :field-inject:jmhJar`, then run the jar with `AccessorShapeBenchmark`.
+Its generated classes use the production patcher; benchmark-only visitors replace switches with
+compare chains or remove `volatile`. Both getter and putter call generated accessors directly through
+an interface with the same signatures, without a reflection bridge. Setup checks every round-trip.
+For a functional check without timed loops, run
+`java -cp field-inject/build/libs/field-inject-<version>-jmh.jar datadog.instrument.fieldinject.AccessorShapeBenchmark`.
+
+Compare `shape=switch,chain`, `stores=1,2,4`, `types=1,8`, `path=first,miss`, and
+`fallback=weak,super`. `path=last` is also accepted to probe the last declared case.
+Run the same parameters with JMH's `-jvmArgsAppend -Xint`,
+`-jvmArgsAppend -XX:TieredStopAtLevel=1`, and normal C2. Keep separate result files with `-rf json -rff`.
+For field visibility cost, use `-p shape=switch -p stores=1 -p types=1 -p path=first`
+`-p fallback=weak -p volatileFields=true,false` with normal C2. Plain fields are a measurement
+alternative only; production fields stay volatile.
+
+Timing runs for this implementation are deferred: the user noted that other benchmarks may be running
+on the machine. The short corpus runs used to validate this harness are not performance evidence.
+Production retains `lookupswitch` pending measurements on an otherwise idle machine.

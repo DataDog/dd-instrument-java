@@ -132,6 +132,11 @@ final class ObjectStoreGlueGenerator {
     // generate bootstrap dispatch glue that binds fallback calls via invokedynamic
     List<String> lines = new ArrayList<>();
     classHeader(lines, "ObjectStoreGlue");
+    lines.add("  String GET_ACCESSOR = \"" + GET_ACCESSOR + "\";");
+    lines.add("  String PUT_ACCESSOR = \"" + PUT_ACCESSOR + "\";");
+    lines.add("  String GET_ACCESSOR_DESCRIPTOR = \"" + GET_ACCESSOR_DESCRIPTOR + "\";");
+    lines.add("  String PUT_ACCESSOR_DESCRIPTOR = \"" + PUT_ACCESSOR_DESCRIPTOR + "\";");
+    lines.add("  String FIELD_PREFIX = \"__datadogStore$\";");
     packGlue(lines, "KEY", BOOT_KEY_CLASS, generateBootKey());
     packGlue(lines, "DETACHED_KEY", BOOT_KEY_CLASS + "$Detached", generateBootDetachedKey());
     packGlue(lines, "DISPATCH", BOOT_DISPATCH_CLASS, generateBootDispatch());
