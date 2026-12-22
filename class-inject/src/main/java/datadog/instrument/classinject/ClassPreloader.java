@@ -13,6 +13,7 @@ import static org.objectweb.asm.Opcodes.*;
 
 import datadog.instrument.classmatch.ClassFile;
 import datadog.instrument.classmatch.ClassHeader;
+import datadog.instrument.utils.ClassLoaderIndex;
 import datadog.instrument.utils.JVM;
 import java.io.InputStream;
 import java.lang.instrument.ClassFileTransformer;
@@ -27,7 +28,7 @@ import org.objectweb.asm.ClassVisitor;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.MethodVisitor;
 
-/** Installs an entry hook on {@link ClassLoader}'s class-definition methods. */
+/** Loads class hierarchies before {@link ClassLoader}'s class-definition methods run. */
 public final class ClassPreloader {
   private static final Object enableLock = new Object();
   private static final Class<?>[] NO_INTERFACES = new Class<?>[0];
@@ -97,9 +98,48 @@ public final class ClassPreloader {
         return;
       }
       ClassHeader header = ClassFile.header(bytes, offset);
-      ClassDefinitionListener observer = listener;
-      if (observer != null) {
-        observer.beforeDefine(loader, header.access, header.className, null, NO_INTERFACES);
+      ClassDefinitionContext.State state = ClassDefinitionContext.state();
+      boolean entered = state.enter(loader, header.className);
+      Object payload = null;
+      boolean complete = false;
+      try {
+        if (entered
+            && !"java/lang/Object".equals(header.className)
+            && !header.className.equals(header.superName)) {
+          Class<?> parent =
+              header.superName == null
+                  ? null
+                  : "java/lang/Object".equals(header.superName)
+                      ? Object.class
+                      : loader.loadClass(header.superName.replace('/', '.'));
+          Class<?>[] interfaces =
+              header.interfaces.length == 0
+                  ? NO_INTERFACES
+                  : new Class<?>[header.interfaces.length];
+          for (int i = 0; i < interfaces.length; i++) {
+            interfaces[i] = loader.loadClass(header.interfaces[i].replace('/', '.'));
+          }
+          ClassDefinitionListener observer = listener;
+          if (observer != null) {
+            payload =
+                observer.beforeDefine(loader, header.access, header.className, parent, interfaces);
+            complete = true;
+          }
+        }
+      } catch (Throwable ignore) {
+        // Publish an incomplete entry so a stale successful attempt cannot be consumed instead.
+      } finally {
+        if (entered) {
+          state.exit();
+        }
+        state.push(
+            new ClassDefinitionContext(
+                ClassLoaderIndex.getClassLoaderKeyId(loader),
+                header.className,
+                header.superName,
+                header.interfaces,
+                payload,
+                complete));
       }
     } catch (Throwable ignore) {
       // A definition hook must never change the error reported by the JVM.

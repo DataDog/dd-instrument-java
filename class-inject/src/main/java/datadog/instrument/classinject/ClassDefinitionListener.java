@@ -8,11 +8,14 @@ package datadog.instrument.classinject;
 
 import javax.annotation.Nullable;
 
-/** Observes a class definition before its transformer callbacks run. */
+/** Observes a class definition after all its parents load, before transformer callbacks run. */
 @FunctionalInterface
 public interface ClassDefinitionListener {
   /**
-   * Observes the class-file flags and internal name of a class and its loaded parents.
+   * Observes the class-file flags and internal name of a class and its loaded parents. This runs
+   * outside transformers and only after every parent preloaded. Failures are swallowed and an
+   * incomplete context is published instead. Returned payloads are handed to transformers through
+   * {@link ClassDefinitionContext#take} and must not retain classes or class loaders.
    *
    * @param loader defining loader
    * @param access class-file access flags
