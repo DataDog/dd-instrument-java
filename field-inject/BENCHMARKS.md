@@ -58,4 +58,4 @@ alternative only; production fields stay volatile.
 
 The user cleared timed runs on 2026-12-22. Current results are recorded in
 [the measurement report](benchmarks/2026-12-22-results.md). Earlier short harness-validation runs
-are excluded from those results. Production retains `lookupswitch` while accessor measurements run.
+are excluded from those results. The completed comparison retains `lookupswitch`; see the report for C1 tradeoffs and the focused C2 repeat.

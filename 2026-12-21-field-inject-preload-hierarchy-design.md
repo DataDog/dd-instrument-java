@@ -631,3 +631,30 @@ that a local change.
 
 - Exact bridge/observer API shape and glue generation (follow `ObjectStoreGlueGenerator` patterns).
 - Whether to add a `ClassFile` overload that reports where the header ends, or a buffer API.
+
+
+## Implementation measurements (2026-12-22)
+
+The [implementation report](field-inject/benchmarks/2026-12-22-results.md) records the completed feature,
+raw samples, environment and commands. Earlier tables in this document describe the throwaway spike
+and different implementation stages; the new results are separate end-to-end measurements.
+
+On an Apple M1 Max (AArch64), three forks × eight passes over the 10,040-class corpus measured warm
+full-injection costs of 894 / 905 / 876 ms on JDK 17 / 21 / 25. Incremental cost beyond dispatch-only
+setup is 77 / 80 / 84 ms. The normal path performs no resource lookups and stays flat under synthetic
+resource delays; the incomplete path makes 2,518 lookups and scales with those delays. The 4096-slot
+fallback cache has 2,601 occupied entries in the post-GC histograms.
+
+Fresh-JVM full-enable medians are 48.63 / 55.29 / 68.13 ms on JDK 17 / 21 / 25. These are whole-enable
+measurements; no attribution to individual lifecycle steps is claimed.
+
+**Accessor decision: retain `lookupswitch`.** The Java 17 matrix covers getters/putters, 1/2/4 stores,
+monomorphic/megamorphic calls and own-field/weak/super paths in the interpreter, C1 and C2. Chains help
+selected monomorphic C1 cases but are slower in the interpreter. A small initial one-store C2 getter
+advantage did not reproduce in a longer five-fork comparison: switch 1.885 ± 0.035 ns, chain
+1.886 ± 0.038 ns. There is no consistent replacement winner across the supported modes.
+
+The dedicated AArch64 C2 comparison measured volatile versus plain access at 1.878 versus 1.229 ns
+for get, and 1.729 versus 1.685 ns for put. These include JVM optimizations and benchmark overhead,
+not isolated hardware-barrier latency. Production fields remain volatile for the publication guarantee.
+The sparse failed-preload sample also does not justify adopting the speculative skip-walk shortcut.
