@@ -85,8 +85,13 @@ final class HierarchyFixtures {
 
   /** A public class with a default constructor. */
   static byte[] clazz(String name, String superName, String... interfaces) {
+    return clazz(V1_8, name, superName, interfaces);
+  }
+
+  /** A public class with a default constructor, for the given class-file version. */
+  static byte[] clazz(int version, String name, String superName, String... interfaces) {
     ClassWriter cw = new ClassWriter(0);
-    cw.visit(V1_8, ACC_PUBLIC, name, null, superName, interfaces);
+    cw.visit(version, ACC_PUBLIC | ACC_SUPER, name, null, superName, interfaces);
     MethodVisitor mv = cw.visitMethod(ACC_PUBLIC, "<init>", "()V", null, null);
     mv.visitCode();
     mv.visitVarInsn(ALOAD, 0);

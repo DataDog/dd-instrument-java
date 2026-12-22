@@ -53,13 +53,12 @@ final class FieldInjectTransformer implements ClassFileTransformer {
         }
         return patch.inject(bytecode, context.superName(), context.interfaces(), decision);
       }
-      // no context, or a failed preload: decide from class-files
-      ClassHeader header = ClassFile.header(bytecode);
-      InjectDecision decision = decider.decideIncomplete(loader, header);
+      // no context, or a failed preload: decide from class-files (nothing to verify against)
+      InjectDecision decision = decider.decideIncomplete(loader, ClassFile.header(bytecode));
       if (decision == null) {
         return null;
       }
-      return patch.inject(bytecode, header.superName, header.interfaces, decision);
+      return patch.inject(bytecode, null, null, decision);
     } catch (Throwable e) {
       return null;
     }
@@ -75,14 +74,15 @@ final class FieldInjectTransformer implements ClassFileTransformer {
         return null; // input already injected; never add duplicates
       }
     }
+    // verify the superclass only: later transformers may have added interfaces to the class
+    Class<?> superClass = classBeingRedefined.getSuperclass();
+    String expectedSuperName = superClass != null ? superClass.getName().replace('.', '/') : null;
     boolean marked = false;
     for (Class<?> iface : classBeingRedefined.getInterfaces()) {
       String name = iface.getName();
       if (name.equals(decider.detachedClassName)) {
         InjectDecision decision = decider.decideIncomplete(loader, header);
-        return decision != null
-            ? patch.inject(bytecode, header.superName, header.interfaces, decision)
-            : null;
+        return decision != null ? patch.inject(bytecode, expectedSuperName, null, decision) : null;
       }
       if (name.equals(decider.keyClassName)) {
         marked = true;
@@ -106,13 +106,7 @@ final class FieldInjectTransformer implements ClassFileTransformer {
     }
     InjectDecision decision =
         decider.decision(
-            loader,
-            header.access,
-            header.className,
-            classBeingRedefined.getSuperclass(),
-            Arrays.copyOf(listed, count));
-    return decision != null
-        ? patch.inject(bytecode, header.superName, header.interfaces, decision)
-        : null;
+            loader, header.access, header.className, superClass, Arrays.copyOf(listed, count));
+    return decision != null ? patch.inject(bytecode, expectedSuperName, null, decision) : null;
   }
 }
