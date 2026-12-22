@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import datadog.instrument.classinject.PreloadTestSupport.TestLoader;
 import datadog.instrument.testing.TestAgent;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.reflect.InvocationTargetException;
@@ -15,6 +16,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
 
 /** Runs in its own JVM: preloading must fail to enable before anything else enables it. */
+@SuppressFBWarnings("DP_CREATE_CLASSLOADER_INSIDE_DO_PRIVILEGED") // test loaders
 class ClassPreloaderFailedEnableTest {
 
   @Test

@@ -5,11 +5,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import datadog.instrument.classinject.PreloadTestSupport.TestLoader;
 import datadog.instrument.testing.TestAgent;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.nio.ByteBuffer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+@SuppressFBWarnings("DP_CREATE_CLASSLOADER_INSIDE_DO_PRIVILEGED") // test loaders
 class ClassPreloaderLifecycleTest {
 
   @BeforeAll

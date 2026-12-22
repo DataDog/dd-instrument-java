@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Function;
+import javax.annotation.Nullable;
 
 /** Records every definition it observes; tests switch its behaviour and filter by loader. */
 final class RecordingListener implements ClassDefinitionListener {
@@ -17,10 +18,10 @@ final class RecordingListener implements ClassDefinitionListener {
     final Class<?>[] interfaces;
 
     Record(
-        ClassLoader loader,
+        @Nullable ClassLoader loader,
         int access,
         String className,
-        Class<?> superClass,
+        @Nullable Class<?> superClass,
         Class<?>[] interfaces) {
       this.loader = loader;
       this.access = access;
@@ -37,10 +38,10 @@ final class RecordingListener implements ClassDefinitionListener {
 
   @Override
   public Object beforeDefine(
-      ClassLoader loader,
+      @Nullable ClassLoader loader,
       int access,
       String className,
-      Class<?> superClass,
+      @Nullable Class<?> superClass,
       Class<?>[] interfaces) {
     Record record = new Record(loader, access, className, superClass, interfaces);
     records.add(record);
@@ -52,7 +53,7 @@ final class RecordingListener implements ClassDefinitionListener {
     this.behaviour = behaviour;
   }
 
-  List<Record> recordsFor(ClassLoader loader) {
+  List<Record> recordsFor(@Nullable ClassLoader loader) {
     List<Record> result = new ArrayList<>();
     for (Record record : records) {
       if (record.loader == loader) {

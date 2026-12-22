@@ -3,6 +3,7 @@ package datadog.instrument.classinject;
 import datadog.instrument.testing.TestAgent;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
+import org.objectweb.asm.ClassReader;
 
 /** Sets up preloading once per JVM with the shared {@link RecordingListener}. */
 final class PreloadTestSupport {
@@ -14,7 +15,6 @@ final class PreloadTestSupport {
     if (!enabled) {
       // load the listener's own classes first, so recording never re-enters itself
       RecordingListener.INSTANCE.beforeDefine(null, 0, "warmup", null, new Class<?>[0]);
-      RecordingListener.INSTANCE.recordsFor(null);
       RecordingListener.INSTANCE.reset();
       ClassPreloader.enableClassPreloading(
           TestAgent.getInstrumentation(), RecordingListener.INSTANCE);
@@ -41,15 +41,23 @@ final class PreloadTestSupport {
     }
 
     Class<?> define(byte[] bytes) {
-      return defineClass(null, bytes, 0, bytes.length, null);
+      return define(bytes, 0, bytes.length);
+    }
+
+    Class<?> defineNamed(String name, byte[] bytes) {
+      return defineClass(name, bytes, 0, bytes.length, null);
     }
 
     Class<?> define(byte[] bytes, int offset, int length) {
-      return defineClass(null, bytes, offset, length, null);
+      String name = new ClassReader(bytes, offset, length).getClassName().replace('/', '.');
+      return defineClass(name, bytes, offset, length, null);
     }
 
     Class<?> define(ByteBuffer buffer) {
-      return defineClass(null, buffer, null);
+      byte[] bytes = new byte[buffer.remaining()];
+      buffer.duplicate().get(bytes);
+      String name = new ClassReader(bytes).getClassName().replace('/', '.');
+      return defineClass(name, buffer, null);
     }
   }
 }

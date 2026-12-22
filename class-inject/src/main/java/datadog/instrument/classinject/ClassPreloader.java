@@ -17,6 +17,7 @@ import static org.objectweb.asm.Opcodes.V1_8;
 import datadog.instrument.classmatch.ClassFile;
 import datadog.instrument.classmatch.ClassHeader;
 import datadog.instrument.glue.DefineHookGlue;
+import datadog.instrument.utils.ClassLoaderIndex;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.invoke.MethodHandles;
@@ -36,7 +37,11 @@ public final class ClassPreloader {
 
   private static final String HOOK_CLASS = DefineHookGlue.HOOK_ID.replace('.', '/');
 
+  private static final String JAVA_LANG_OBJECT = "java/lang/Object";
   private static final Class<?>[] NO_INTERFACES = {};
+
+  private static final String WARMUP_CLASS = "datadog/instrument/classinject/$Warmup";
+  private static final String[] WARMUP_INTERFACES = {"java/lang/Runnable"};
 
   private static final Object enableLock = new Object();
   private static boolean enabled;
@@ -94,11 +99,12 @@ public final class ClassPreloader {
   /** Runs the observer's code path once, so its classes are loaded before the hook goes live. */
   private static void warmUp() {
     ClassWriter cw = new ClassWriter(0);
-    cw.visit(
-        V1_8, ACC_PUBLIC, "datadog/instrument/classinject/$Warmup", null, "java/lang/Object", null);
+    cw.visit(V1_8, ACC_PUBLIC, WARMUP_CLASS, null, "java/lang/Object", WARMUP_INTERFACES);
     cw.visitEnd();
     byte[] bytes = cw.toByteArray();
-    observe(ClassPreloader.class.getClassLoader(), bytes, 0, bytes.length, (l, a, n, s, i) -> null);
+    ClassLoader loader = ClassPreloader.class.getClassLoader();
+    observe(loader, bytes, 0, bytes.length, (l, a, n, s, i) -> null);
+    ClassDefinitionContext.take(loader, WARMUP_CLASS);
   }
 
   /**
@@ -116,14 +122,69 @@ public final class ClassPreloader {
     }
   }
 
+  /**
+   * Preloads the superclass and direct interfaces of the class about to be defined, then pushes a
+   * definition context for its transformers; the listener is only called when every parent loaded.
+   */
   private static void observe(
       ClassLoader loader, byte[] bytes, int offset, int length, ClassDefinitionListener current) {
+    ClassHeader header;
     try {
       if (length < 10 || !hasMagic(bytes, offset)) {
         return;
       }
-      ClassHeader header = ClassFile.header(bytes, offset);
-      current.beforeDefine(loader, header.access, header.className, null, NO_INTERFACES);
+      header = ClassFile.header(bytes, offset);
+    } catch (Throwable ignore) {
+      return; // malformed: let the JVM report it
+    }
+    ClassDefinitionContext.State state;
+    try {
+      state = ClassDefinitionContext.STATE.get();
+    } catch (Throwable ignore) {
+      return;
+    }
+    String className = header.className;
+    String superName = header.superName;
+    String[] interfaces = header.interfaces;
+    Object payload = null;
+    boolean complete = false;
+    boolean entered = false;
+    try {
+      // a class already in progress on this thread is part of a cycle: don't preload again
+      entered = state.enter(loader, className);
+      if (entered && !className.equals(superName)) {
+        Class<?> superClass = null;
+        if (JAVA_LANG_OBJECT.equals(superName)) {
+          superClass = Object.class;
+        } else if (superName != null) {
+          superClass = loader.loadClass(superName.replace('/', '.'));
+        }
+        Class<?>[] parents =
+            interfaces.length == 0 ? NO_INTERFACES : new Class<?>[interfaces.length];
+        for (int i = 0; i < interfaces.length; i++) {
+          parents[i] = loader.loadClass(interfaces[i].replace('/', '.'));
+        }
+        // every parent preloaded: let the listener decide from the real parents
+        payload = current.beforeDefine(loader, header.access, className, superClass, parents);
+        complete = true;
+      }
+    } catch (Throwable ignore) {
+      payload = null; // failed preload or listener; never cached as a definitive negative
+    } finally {
+      if (entered) {
+        state.exit();
+      }
+    }
+    try {
+      // push after the preloads, so nested defines during preloading can't clobber it
+      state.push(
+          new ClassDefinitionContext(
+              ClassLoaderIndex.getClassLoaderKeyId(loader),
+              className,
+              superName,
+              interfaces,
+              payload,
+              complete));
     } catch (Throwable ignore) {
       // never block or fail a class definition
     }

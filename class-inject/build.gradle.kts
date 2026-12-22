@@ -30,3 +30,37 @@ tasks.jar {
 tasks.withType<Test>().configureEach {
   forkEvery = 1
 }
+
+// a second, tiny agent whose transformer loads a class while another class is being transformed
+val otherAgent = sourceSets.create("otherAgent")
+val otherAgentJar = tasks.register<Jar>("otherAgentJar") {
+  archiveBaseName = "other-agent"
+  destinationDirectory = layout.buildDirectory.dir("otherAgent")
+  from(otherAgent.output)
+  manifest {
+    attributes("Premain-Class" to "datadog.instrument.otheragent.OtherAgent")
+  }
+}
+
+class OtherAgentArguments(@get:Classpath val agentJar: FileCollection) : CommandLineArgumentProvider {
+  override fun asArguments() = listOf("-javaagent:${agentJar.singleFile.absolutePath}")
+}
+
+val otherAgentTestName = "*OtherAgentNestedDefineTest"
+val otherAgentTest = tasks.register<Test>("otherAgentTest") {
+  description = "Runs the nested-define test with a second agent attached"
+  group = "verification"
+  testClassesDirs = sourceSets.test.get().output.classesDirs
+  classpath = sourceSets.test.get().runtimeClasspath
+  useJUnitPlatform()
+  filter { includeTestsMatching(otherAgentTestName) }
+  jvmArgumentProviders.add(OtherAgentArguments(files(otherAgentJar)))
+}
+// every forked JVM of a task gets the same agents, so other test tasks skip that test
+tasks.withType<Test>().matching { it.name != "otherAgentTest" }.configureEach {
+  filter {
+    excludeTestsMatching(otherAgentTestName)
+    isFailOnNoMatchingTests = false
+  }
+}
+tasks.check { dependsOn(otherAgentTest) }

@@ -5,16 +5,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import datadog.instrument.glue.DefineHookGlue;
 import datadog.instrument.testing.TestAgent;
+import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Method;
 import java.nio.Buffer;
 import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+@SuppressFBWarnings("DP_CREATE_CLASSLOADER_INSIDE_DO_PRIVILEGED") // test loaders
 class DefineHookGlueTest {
 
   private static Method beforeDefineBytes;
@@ -37,7 +40,7 @@ class DefineHookGlueTest {
   @AfterEach
   void reset() {
     RecordingTarget.calls.clear();
-    RecordingTarget.throwing = false;
+    RecordingTarget.throwing.set(false);
   }
 
   @Test
@@ -74,7 +77,7 @@ class DefineHookGlueTest {
   @Test
   void bridgeSwallowsFailures() throws Exception {
     ClassLoader loader = new ClassLoader(null) {};
-    RecordingTarget.throwing = true;
+    RecordingTarget.throwing.set(true);
 
     // the bound target throws: nothing escapes either overload
     beforeDefineBytes.invoke(null, loader, new byte[] {1, 2, 3}, 0, 3);
@@ -83,7 +86,7 @@ class DefineHookGlueTest {
     assertThat(RecordingTarget.calls).hasSize(2);
 
     // failures while handling the buffer itself are swallowed by the same handler
-    RecordingTarget.throwing = false;
+    RecordingTarget.throwing.set(false);
     RecordingTarget.calls.clear();
     beforeDefineBuffer.invoke(null, loader, null);
     assertThat(RecordingTarget.calls).isEmpty();
@@ -111,14 +114,14 @@ class DefineHookGlueTest {
 
   static final class RecordingTarget {
     static final List<Call> calls = new CopyOnWriteArrayList<>();
-    static volatile boolean throwing;
+    static final AtomicBoolean throwing = new AtomicBoolean();
 
     static void beforeDefine(ClassLoader loader, byte[] bytes, int offset, int length) {
       if (loader == null) {
         return; // ignore the bridge's own linkage call
       }
       calls.add(new Call(loader, bytes, offset, length));
-      if (throwing) {
+      if (throwing.get()) {
         throw new IllegalStateException("target failure");
       }
     }
