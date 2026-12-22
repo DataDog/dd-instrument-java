@@ -13,13 +13,17 @@ import static org.objectweb.asm.Opcodes.ASM9;
 import static org.objectweb.asm.Opcodes.INVOKESTATIC;
 
 import datadog.instrument.classinject.ClassInjector;
+import datadog.instrument.classinject.ClassPreloader;
 import java.lang.instrument.ClassFileTransformer;
 import java.lang.instrument.Instrumentation;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodHandles.Lookup;
 import java.security.ProtectionDomain;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.Predicate;
 import javax.annotation.Nullable;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
@@ -40,12 +44,29 @@ public final class FieldInjector {
    * @param inst the instrumentation instance
    */
   public static void enableFieldInjection(Instrumentation inst) {
+    enableFieldInjection(inst, Collections.emptyMap(), name -> false);
+  }
+
+  /**
+   * Enables indexed field injection. The first successful enable wins; later calls are ignored. Key
+   * and value names use {@link Class#getName()} form. The index is snapshotted and never retained.
+   * The caller must ensure injected classes can resolve the selected accessor and dispatch types.
+   *
+   * @param inst instrumentation instance
+   * @param stores key type names mapped to their value type names
+   * @param ignoredTypes deterministic, thread-safe predicate over internal names; must not load
+   *     classes
+   */
+  public static void enableFieldInjection(
+      Instrumentation inst, Map<String, Set<String>> stores, Predicate<String> ignoredTypes) {
     synchronized (enableLock) {
       if (enabled) {
         return;
       }
 
       String dispatchClass;
+      String keyClass;
+      boolean bootDispatch;
       try {
         ClassInjector.enableClassInjection(inst);
         ClassInjector.injectBootClasses(objectStoreBytecode());
@@ -53,8 +74,12 @@ public final class FieldInjector {
             .getMethod("initialize", Lookup.class)
             .invoke(null, MethodHandles.lookup().in(GlobalObjectStore.class));
         dispatchClass = DISPATCH_ID.replace('.', '/');
+        keyClass = KEY_ID.replace('.', '/');
+        bootDispatch = true;
       } catch (Throwable ignore) {
         dispatchClass = "datadog/instrument/fieldinject/ObjectStoreDispatch";
+        keyClass = "datadog/instrument/fieldinject/KeyWithValue";
+        bootDispatch = false;
       }
 
       // redirect object-store requests to the available dispatcher
@@ -65,6 +90,29 @@ public final class FieldInjector {
         enabled = true;
       } catch (Throwable ignore) {
         inst.removeTransformer(transformer);
+        return;
+      }
+
+      try {
+        InjectableStores snapshot = InjectableStores.snapshot(stores);
+        if (snapshot.storeCount() != 0) {
+          boolean bootEligible =
+              bootDispatch
+                  || Class.forName(
+                              keyClass.replace('/', '.'),
+                              false,
+                              FieldInjector.class.getClassLoader())
+                          .getClassLoader()
+                      == null;
+          FieldInjectDecider decider =
+              new FieldInjectDecider(snapshot, ignoredTypes, bootEligible, keyClass);
+          FieldInjectPatch patch = new FieldInjectPatch(snapshot, dispatchClass, keyClass);
+          FieldInjectTransformer.warmUp(decider, patch);
+          inst.addTransformer(new FieldInjectTransformer(decider, patch), false);
+          ClassPreloader.enableClassPreloading(inst, decider);
+        }
+      } catch (Throwable ignore) {
+        // The redirect succeeded. Keep dispatch working through the weak store on failure.
       }
     }
   }
